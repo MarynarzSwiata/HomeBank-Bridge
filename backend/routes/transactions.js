@@ -5,6 +5,7 @@ import { validate } from '../middleware/validation.js';
 import { createTransaction } from '../services/transactionWriter.js';
 import { normalizeTags, mergeTags } from '../services/tags.js';
 import { loadRules, findRule } from '../services/rules.js';
+import { formatCsvRow } from '../services/exportFormats.js';
 
 const router = express.Router();
 
@@ -500,7 +501,7 @@ router.post('/export',
     body('payee').optional().trim(),
     body('grouped').optional().isBoolean(),
     body('dateFormat').optional().isString(),
-    body('decimalSeparator').optional().isString(),
+    body('decimalSeparator').optional().isIn([',', '.']),
     validate
   ],
   async (req, res, next) => {
@@ -557,59 +558,7 @@ router.post('/export',
 
       const transactions = await db.all(sql, ...params);
 
-      const dSep = decimalSeparator || ',';
-      const dFormat = dateFormat || 'DD-MM-YYYY';
-
-      // --- CSV Generation ---
-      const escapeCSV = (val) => {
-        if (val === null || val === undefined) return '';
-        const s = String(val);
-        if (s.includes(';') || s.includes('"') || s.includes('\n') || s.includes('\r')) {
-          return `"${s.replace(/"/g, '""')}"`;
-        }
-        return s;
-      };
-
-      const formatRow = (t) => {
-        // Date;Payment;Number;Payee;Memo;Amount;Category;Tags
-        
-        // 1. Date
-        let dateFormatted = t.date || '';
-        if (t.date && t.date.includes('-')) {
-            const dateOnly = t.date.substring(0, 10);
-            const [y, m, d] = dateOnly.split('-');
-            if (dFormat === 'DD-MM-YYYY') dateFormatted = `${d}-${m}-${y}`;
-            else if (dFormat === 'MM-DD-YYYY') dateFormatted = `${m}-${d}-${y}`;
-            else if (dFormat === 'YYYY-MM-DD') dateFormatted = `${y}-${m}-${d}`;
-            else dateFormatted = `${d}-${m}-${y}`;
-        }
-
-        // 2. Payment
-        const paymentType = t.payment_type || 0;
-
-        // 3. Number (Empty placeholder)
-        const number = '';
-
-        // 4. Payee
-        const payeeVal = escapeCSV(t.payee);
-
-        // 5. Memo
-        const memoVal = escapeCSV(t.memo);
-
-        // 6. Amount (Custom decimal separator)
-        const amountVal = (t.amount || 0).toFixed(2).replace('.', dSep);
-
-        // 7. Category (Parent:Child)
-        const fullCategory = t.parent_category_name 
-            ? `${t.parent_category_name}:${t.category_name}` 
-            : (t.category_name || '');
-        const categoryVal = escapeCSV(fullCategory);
-
-        // 8. Tags (space-separated, HomeBank format)
-        const tags = escapeCSV(t.tags || '');
-
-        return `${dateFormatted};${paymentType};${number};${payeeVal};${memoVal};${amountVal};${categoryVal};${tags}`;
-      };
+      const formatRow = (t) => formatCsvRow(t, { dateFormat, decimalSeparator });
 
       if (grouped) {
         const groups = {};
