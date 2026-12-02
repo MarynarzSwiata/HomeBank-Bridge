@@ -104,7 +104,7 @@ export const ExportHistoryView: React.FC<ExportHistoryViewProps> = ({
         }
       />
 
-      <div className="grid gap-4 pb-20">
+      <div className="grid grid-cols-1 gap-4 pb-20">
         {exportLogHook.exportLogs.length === 0 ? (
           <div className="p-12 text-center border-2 border-dashed border-slate-800 rounded-3xl">
             <p className="text-slate-600 font-bold">No exports recorded yet.</p>
@@ -120,7 +120,7 @@ export const ExportHistoryView: React.FC<ExportHistoryViewProps> = ({
                 className={`group ${isExpanded ? 'ring-2 ring-indigo-500/50' : ''}`}
               >
                 <div className="flex flex-col gap-4 p-5 sm:p-0">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
                     <div className="flex items-center gap-4 sm:gap-6 min-w-0">
                       {/* Desktop only icon */}
                       <div className={`hidden sm:flex w-12 h-12 rounded-2xl items-center justify-center shrink-0 transition-colors ${
