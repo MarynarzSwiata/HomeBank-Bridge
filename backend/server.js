@@ -21,6 +21,7 @@ import scheduledRouter from './routes/scheduled.js';
 import rulesRouter from './routes/rules.js';
 import currenciesRouter from './routes/currencies.js';
 import exportLogRouter from './routes/export-log.js';
+import statementsRouter from './routes/statements.js';
 import systemRouter from './routes/system.js';
 import { startAutoBackup } from './services/backups.js';
 
@@ -99,6 +100,7 @@ app.use('/api/scheduled', requireAuth, scheduledRouter);
 app.use('/api/rules', requireAuth, rulesRouter);
 app.use('/api/currencies', requireAuth, currenciesRouter);
 app.use('/api/export-log', requireAuth, exportLogRouter);
+app.use('/api/statements', requireAuth, statementsRouter);
 app.use('/api/system', requireAdmin, systemRouter);
 
 // Serve static frontend files in production

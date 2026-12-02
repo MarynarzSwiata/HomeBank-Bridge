@@ -558,3 +558,69 @@ export const currencyService = {
     return api.put('/currencies', { base, rates });
   },
 };
+
+export interface StatementFile {
+  filename: string;
+  format: string;
+  accountKey: string;
+  accountId: number | null;
+  accountName: string | null;
+  currency: string;
+  periodFrom: string | null;
+  periodTo: string | null;
+  count: number;
+  newCount: number;
+  closingBalance: number | null;
+  expectedBalance: number | null;
+  balanceDiff: number | null;
+}
+
+export interface StatementRow {
+  id: string;
+  date: string;
+  amount: number;
+  currency: string;
+  rawPayee: string;
+  bankPayee: string;
+  payee: string;
+  memo: string;
+  accountKey: string;
+  accountId: number | null;
+  categoryId: number | null;
+  transferAccountId: number | null;
+  status: 'new' | 'dup' | 'older' | 'pair' | 'transfer' | 'transfer_in' | 'exchange';
+  include: boolean;
+  pairOf?: string;
+}
+
+export interface StatementParseResult {
+  files: StatementFile[];
+  rows: StatementRow[];
+  errors: { filename: string; error: string }[];
+}
+
+export const statementsService = {
+  async parse(files: File[], accountMap: Record<string, string>): Promise<StatementParseResult> {
+    const API_BASE = import.meta.env.VITE_API_URL || '/api';
+    const formData = new FormData();
+    files.forEach((f) => formData.append('files', f));
+    formData.append('accountMap', JSON.stringify(accountMap));
+    const response = await fetch(`${API_BASE}/statements/parse`, { method: 'POST', body: formData, credentials: 'include' });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `Reading statements failed (${response.status})`);
+    return data;
+  },
+
+  async commit(rows: StatementRow[], accountMap: Record<string, string>): Promise<{ qif: string; filename: string; count: number }> {
+    const API_BASE = import.meta.env.VITE_API_URL || '/api';
+    const response = await fetch(`${API_BASE}/statements/commit`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rows, accountMap }),
+      credentials: 'include',
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `Saving failed (${response.status})`);
+    return data;
+  },
+};

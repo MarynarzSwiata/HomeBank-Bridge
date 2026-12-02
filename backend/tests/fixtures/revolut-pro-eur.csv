@@ -1,0 +1,8 @@
+Rodzaj,Produkt,Data rozpoczęcia,Data zrealizowania,Opis,Kwota,Opłata,Waluta,State,Saldo
+CASHBACK,Pro,2026-11-01 01:08:01,2026-11-01 01:08:01,Cashback z Pro,4.41,0.00,EUR,ZAKOŃCZONO,329.01
+Płatność kartą,Pro,2026-10-31 12:28:24,2026-11-01 18:29:48,Example Hotel & Casino,-4.05,0.00,EUR,ZAKOŃCZONO,324.96
+Płatność kartą,Pro,2026-11-05 10:00:00,,Pending Shop,-3.00,0.00,EUR,W TOKU,
+Wymiana,Pro,2026-11-09 15:37:03,2026-11-09 15:37:03,Wymiana na EUR,300.00,0.00,EUR,ZAKOŃCZONO,624.96
+Przelew,Pro,2026-11-09 15:37:35,2026-11-09 15:37:35,To EUR Pro,100.00,0.00,EUR,ZAKOŃCZONO,724.96
+Płatność kartą,Pro,2026-11-10 17:12:49,2026-11-11 03:46:44,"Grupo Ejemplo, Pizza",-46.49,0.50,EUR,ZAKOŃCZONO,677.97
+Przelew,Pro,2026-11-30 18:22:16,2026-11-30 18:22:18,To Jan Testowy,-500.00,0.00,EUR,ZAKOŃCZONO,177.97

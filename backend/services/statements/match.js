@@ -1,0 +1,129 @@
+import { findRule } from '../ruleMatch.js';
+
+const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]/g, '');
+const daysBetween = (a, b) => Math.abs(Date.parse(a) - Date.parse(b)) / 86400000;
+const round2 = (n) => Math.round(n * 100) / 100;
+
+export function guessAccountName(accountKey, accounts, currency) {
+  const [bank, product, cur = currency] = accountKey.split(':');
+  const want = bank === 'revolut'
+    ? (/^pro$/i.test(product) ? `Revolut PRO ${cur}` : `Revolut ${cur}`)
+    : bank === 'paypal' ? 'PayPal'
+    : bank === 'sabadell' ? `Sabadell ${cur}` : null;
+  return accounts.find((a) => want && a.name.toLowerCase() === want.toLowerCase())?.name ?? null;
+}
+
+const words = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^a-z0-9]+/).filter(Boolean);
+
+// Known payee inside the bank text: exact (ignoring punctuation), as a prefix ("McDonald" in "McDonalds 724"),
+// or as whole words when long enough ("Pizza" in "Grupo Ejemplo Pizza"), never inside a word ("Unidad" ≠ "Comunidad").
+function payeeScore(bank, known) {
+  const b = words(bank);
+  const k = words(known);
+  const bj = b.join('');
+  const kj = k.join('');
+  if (!kj) return 0;
+  if (bj === kj) return 3000 + kj.length;
+  if (kj.length >= 3 && bj.startsWith(kj) && b[0].startsWith(k[0])) return 2000 + kj.length;
+  if (kj.length >= 5 && ` ${b.join(' ')} `.includes(` ${k.join(' ')} `)) return 1000 + kj.length;
+  return 0;
+}
+
+function resolvePayee(row, ctx) {
+  const alias = ctx.aliases.get(row.payee.toLowerCase()) || ctx.aliases.get(String(row.rawPayee).toLowerCase());
+  if (alias) return alias;
+  let best = null;
+  let bestScore = 0;
+  for (const p of ctx.payees) {
+    const sc = payeeScore(row.payee, p.name);
+    if (sc > bestScore) { best = p; bestScore = sc; }
+  }
+  return best?.name ?? row.payee;
+}
+
+function suggestCategory(payee, memo, ctx) {
+  const rule = findRule(ctx.rules, { payee, memo });
+  if (rule?.category_id) return rule.category_id;
+  const p = ctx.payees.find((x) => x.name.toLowerCase() === payee.toLowerCase());
+  return p?.default_category_id || ctx.history.get(payee.toLowerCase()) || null;
+}
+
+/**
+ * statements: output of parseStatement; ctx: data read from the DB (see routes/statements.js).
+ * Returns per-file summaries and review rows with a status:
+ * new | dup | older | pair | transfer | transfer_in | exchange.
+ */
+export function matchStatements(statements, ctx) {
+  const byName = new Map(ctx.accounts.map((a) => [a.name, a]));
+  const seen = new Set();
+  const rows = [];
+  const files = statements.map((s) => {
+    const name = ctx.accountMap[s.accountKey] ?? guessAccountName(s.accountKey, ctx.accounts, s.currency);
+    const account = byName.get(name) ?? null;
+    const fileRows = [];
+    for (const r of s.rows) {
+      if (seen.has(r.id)) continue;
+      seen.add(r.id);
+      const rr = { ...r, bankPayee: r.payee, accountKey: s.accountKey, accountId: account?.id ?? null,
+        categoryId: null, transferAccountId: null, status: 'new', include: true };
+      fileRows.push(rr);
+      rows.push(rr);
+    }
+    return { s, account, fileRows };
+  });
+
+  // Duplicates: own fingerprint first, then one existing transaction per statement line.
+  const pool = ctx.existing.map((e) => ({ ...e, used: false }));
+  for (const r of rows) {
+    if (r.kind === 'refund_pair') { r.status = 'pair'; r.include = false; continue; }
+    if (ctx.knownRowIds.has(r.id)) { r.status = 'dup'; r.include = false; continue; }
+    const hit = r.accountId && pool.find((e) => !e.used && e.account_id === r.accountId
+      && Math.abs(e.amount - r.amount) < 0.005 && daysBetween(e.date, r.date) <= 3);
+    if (hit) { hit.used = true; r.status = 'dup'; r.include = false; continue; }
+    const last = r.accountId && ctx.lastDateByAccount[r.accountId];
+    if (last && r.date < last) { r.status = 'older'; r.include = false; }
+  }
+
+  const open = (r) => r.status === 'new' && r.accountId;
+  // Currency exchange: both sides stay normal rows (HomeBank cannot import a cross-currency transfer from QIF).
+  for (const a of rows.filter((r) => r.kind === 'exchange' && open(r))) {
+    const b = rows.find((x) => x !== a && x.kind === 'exchange' && x.ts === a.ts && x.currency !== a.currency && x.accountId && x.status !== 'exchange');
+    if (!b) continue;
+    for (const [x, y] of [[a, b], [b, a]]) {
+      x.status = 'exchange';
+      x.categoryId = ctx.exchangeCategoryId;
+      x.payee = ctx.accounts.find((acc) => acc.id === y.accountId)?.name ?? x.payee;
+    }
+  }
+  // Same-currency transfer: written once on the outgoing side, the incoming side is created by Bridge/HomeBank.
+  for (const a of rows.filter((r) => open(r) && r.amount < 0)) {
+    const b = rows.find((x) => x.accountId && x.accountId !== a.accountId && x.currency === a.currency
+      && Math.abs(x.amount + a.amount) < 0.005 && daysBetween(x.date, a.date) <= 2
+      && ['new', 'dup'].includes(x.status) && (a.kind === 'transfer_hint' || x.kind === 'transfer_hint'));
+    if (!b) continue;
+    a.status = 'transfer';
+    a.transferAccountId = b.accountId;
+    if (b.status === 'new') { b.status = 'transfer_in'; b.pairOf = a.id; }
+  }
+
+  for (const r of rows) {
+    if (['new', 'older'].includes(r.status)) {
+      r.payee = resolvePayee(r, ctx);
+      r.categoryId = suggestCategory(r.payee, r.memo, ctx);
+    }
+  }
+
+  return {
+    rows,
+    files: files.map(({ s, account, fileRows }) => {
+      const created = fileRows.filter((r) => r.include).reduce((t, r) => t + r.amount, 0);
+      const expected = account && s.closingBalance !== null ? round2(ctx.balanceAt(account.id, s.periodTo) + created) : null;
+      return {
+        filename: s.filename, format: s.format, accountKey: s.accountKey, accountId: account?.id ?? null,
+        accountName: account?.name ?? null, currency: s.currency, periodFrom: s.periodFrom, periodTo: s.periodTo,
+        count: s.rows.length, newCount: fileRows.filter((r) => r.include).length, closingBalance: s.closingBalance,
+        expectedBalance: expected, balanceDiff: expected === null ? null : round2(s.closingBalance - expected),
+      };
+    }),
+  };
+}

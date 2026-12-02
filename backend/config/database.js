@@ -5,7 +5,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export default {
   // Database path (outside repo, gitignored)
-  dbPath: path.join(__dirname, '../data/data.db'),
+  dbPath: process.env.DB_PATH || path.join(__dirname, '../data/data.db'),
   
   // SQLite pragmas for production
   pragmas: {

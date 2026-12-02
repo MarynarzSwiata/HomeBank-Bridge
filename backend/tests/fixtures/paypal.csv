@@ -1,0 +1,8 @@
+"Date","Time","Time Zone","Description","Currency","Gross ","Fee ","Net","Balance","Transaction ID","From Email Address","Name","Bank Name","Bank Account","Shipping and Handling Amount","Sales Tax","Invoice ID","Reference Txn ID"
+"4/11/2026","12:34:53","Europe/Madrid","General Payment","EUR","11.04","-0.67","10.37","146.81","TX1","a@example.com","Anna Example","","","0.00","0.00","",""
+"5/11/2026","18:39:34","Europe/Madrid","General Currency Conversion","EUR","-21.70","0.00","-21.70","125.11","TX2","","","","","0.00","0.00","INV1","TX3"
+"29/11/2026","12:03:41","Europe/Madrid","Account Hold for Open Authorization","EUR","-67.75","0.00","-67.75","57.36","TX4","","","","","0.00","0.00","INV2","TX5"
+"29/11/2026","12:03:44","Europe/Madrid","Express Checkout Payment","EUR","-67.75","0.00","-67.75","-10.39","TX5","shop@example.com","Verifone Payments B.V.","","","0.00","0.00","INV2",""
+"29/11/2026","12:03:44","Europe/Madrid","Reversal of General Account Hold","EUR","67.75","0.00","67.75","57.36","TX6","","","","","0.00","0.00","INV2","TX4"
+"5/11/2026","18:39:34","Europe/Madrid","Express Checkout Payment","USD","-23.29","0.00","-23.29","-23.29","TX3","shop@example.com","K4G LTD","","","0.00","0.00","INV1",""
+"5/11/2026","18:39:34","Europe/Madrid","General Currency Conversion","USD","23.29","0.00","23.29","0.00","TX7","","","","","0.00","0.00","INV1","TX3"
