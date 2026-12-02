@@ -1,0 +1,181 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { matchStatements, guessAccountName } from '../services/statements/match.js';
+
+const accounts = [
+  { id: 1, name: 'Sabadell EUR', currency: 'EUR' },
+  { id: 2, name: 'Revolut EUR', currency: 'EUR' },
+  { id: 3, name: 'Revolut PRO EUR', currency: 'EUR' },
+  { id: 4, name: 'Revolut PRO USD', currency: 'USD' },
+  { id: 5, name: 'PayPal', currency: 'EUR' },
+];
+
+let n = 0;
+const row = (o) => ({ id: `r${++n}`, currency: 'EUR', memo: '', ts: null, kind: 'normal', rawPayee: o.payee, ...o });
+const stmt = (accountKey, rows, extra = {}) => ({
+  filename: `${accountKey}.csv`, format: 'x', accountKey, currency: rows[0]?.currency || 'EUR', rows,
+  periodFrom: rows[0]?.date, periodTo: rows.at(-1)?.date, closingBalance: null, ...extra,
+});
+const ctx = (o = {}) => ({
+  accounts, accountMap: {}, existing: [], lastDateByAccount: {}, knownRowIds: new Set(), aliases: new Map(),
+  payees: [], history: new Map(), rules: [], exchangeCategoryId: 99, balanceAt: () => 0, ...o,
+});
+const byPayee = (rows, p) => rows.find((r) => r.payee === p);
+
+test('guessAccountName maps statement keys to account names', () => {
+  assert.equal(guessAccountName('revolut:Pro:EUR', accounts), 'Revolut PRO EUR');
+  assert.equal(guessAccountName('revolut:Pro:USD', accounts), 'Revolut PRO USD');
+  assert.equal(guessAccountName('revolut:Bieżące:EUR', accounts), 'Revolut EUR');
+  assert.equal(guessAccountName('paypal:EUR', accounts), 'PayPal');
+  assert.equal(guessAccountName('sabadell:ES00', accounts, 'EUR'), 'Sabadell EUR');
+  assert.equal(guessAccountName('revolut:Pro:PLN', accounts), null);
+});
+
+test('saved mapping wins over the guess; unmapped file keeps its rows', () => {
+  const { files, rows } = matchStatements([stmt('revolut:Pro:PLN', [row({ date: '2026-11-10', amount: -5, payee: 'Shop' })])], ctx());
+  assert.equal(files[0].accountId, null);
+  assert.equal(rows.length, 1);
+  const m = matchStatements([stmt('paypal:EUR', [row({ date: '2026-11-10', amount: -5, payee: 'Shop' })])],
+    ctx({ accountMap: { 'paypal:EUR': 'Revolut EUR' } }));
+  assert.equal(m.files[0].accountId, 2);
+});
+
+test('known fingerprint → dup; heuristic match consumes one existing transaction only', () => {
+  const a = row({ date: '2026-11-10', amount: -3.5, payee: 'Cafe' });
+  const b = row({ date: '2026-11-11', amount: -3.5, payee: 'Cafe' });
+  const c = row({ date: '2026-11-12', amount: -9, payee: 'Known' });
+  const { rows } = matchStatements([stmt('paypal:EUR', [a, b, c])], ctx({
+    existing: [{ account_id: 5, date: '2026-11-12', amount: -3.5 }],
+    knownRowIds: new Set([c.id]),
+  }));
+  assert.deepEqual(rows.map((r) => r.status), ['dup', 'new', 'dup']);
+  assert.deepEqual(rows.map((r) => r.include), [false, true, false]);
+});
+
+test('same line in two overlapping files is kept once', () => {
+  const a = row({ date: '2026-11-10', amount: -3.5, payee: 'Cafe' });
+  const { rows } = matchStatements([stmt('paypal:EUR', [a]), stmt('paypal:EUR', [{ ...a }])], ctx());
+  assert.equal(rows.length, 1);
+});
+
+test('row before the last entry of the account is "older" and unticked', () => {
+  const { rows } = matchStatements([stmt('paypal:EUR', [row({ date: '2026-11-01', amount: -1, payee: 'Old' }), row({ date: '2026-11-20', amount: -2, payee: 'Fresh' })])],
+    ctx({ lastDateByAccount: { 5: '2026-11-15' } }));
+  assert.equal(byPayee(rows, 'Old').status, 'older');
+  assert.equal(byPayee(rows, 'Old').include, false);
+  assert.equal(byPayee(rows, 'Fresh').status, 'new');
+});
+
+test('same-currency transfer between two files: one outgoing transfer row + hidden incoming side', () => {
+  const out = row({ date: '2026-11-30', amount: -126.6, payee: 'To EUR Personal', kind: 'transfer_hint' });
+  const inn = row({ date: '2026-11-30', amount: 126.6, payee: 'To EUR Personal', kind: 'transfer_hint' });
+  const { rows } = matchStatements([stmt('revolut:Pro:EUR', [out]), stmt('revolut:Bieżące:EUR', [inn])], ctx());
+  const o = rows.find((r) => r.id === out.id);
+  const i = rows.find((r) => r.id === inn.id);
+  assert.equal(o.status, 'transfer');
+  assert.equal(o.transferAccountId, 2);
+  assert.equal(o.include, true);
+  assert.equal(i.status, 'transfer_in');
+  assert.equal(i.pairOf, o.id);
+});
+
+test('no pairing without a transfer hint or across currencies', () => {
+  const a = row({ date: '2026-11-30', amount: -10, payee: 'Shop' });
+  const b = row({ date: '2026-11-30', amount: 10, payee: 'Friend' });
+  const { rows } = matchStatements([stmt('revolut:Pro:EUR', [a]), stmt('paypal:EUR', [b])], ctx());
+  assert.deepEqual(rows.map((r) => r.status), ['new', 'new']);
+});
+
+test('USD→EUR exchange: two normal rows with the transfer category', () => {
+  const usd = row({ date: '2026-11-30', amount: -3354.06, currency: 'USD', payee: 'Wymiana na EUR', kind: 'exchange', ts: '2026-11-30 18:21:09' });
+  const eur = row({ date: '2026-11-30', amount: 3081.74, payee: 'Wymiana na EUR', kind: 'exchange', ts: '2026-11-30 18:21:09' });
+  const { rows } = matchStatements([stmt('revolut:Pro:USD', [usd]), stmt('revolut:Pro:EUR', [eur])], ctx());
+  for (const r of rows) {
+    assert.equal(r.status, 'exchange');
+    assert.equal(r.categoryId, 99);
+    assert.equal(r.include, true);
+  }
+  assert.equal(rows.find((r) => r.currency === 'USD').payee, 'Revolut PRO EUR');
+  assert.equal(rows.find((r) => r.currency === 'EUR').payee, 'Revolut PRO USD');
+});
+
+test('charge + refund pair is shown but not exported', () => {
+  const { rows } = matchStatements([stmt('sabadell:X', [
+    row({ date: '2026-11-30', amount: -15.34, payee: 'KFC', kind: 'refund_pair', pairId: 'refund-1' }),
+    row({ date: '2026-11-30', amount: 15.34, payee: 'KFC', kind: 'refund_pair', pairId: 'refund-1' }),
+  ])], ctx());
+  assert.ok(rows.every((r) => r.status === 'pair' && r.include === false));
+});
+
+test('payee: alias, then known payee contained in the bank text', () => {
+  const { rows } = matchStatements([stmt('sabadell:X', [
+    row({ date: '2026-11-30', amount: -1, payee: 'MERCADONA CENTRO', rawPayee: 'PURCHASE ... MERCADONA CENTRO-CIUDAD' }),
+    row({ date: '2026-11-30', amount: -2, payee: 'Grupo Ejemplo Pizza' }),
+    row({ date: '2026-11-30', amount: -3, payee: 'McDonalds 12345678' }),
+    row({ date: '2026-11-30', amount: -4, payee: 'Nowhere Ltd' }),
+  ])], ctx({
+    payees: [{ name: 'Mercadona' }, { name: 'McDonald' }, { name: 'Dominos Pizza' }, { name: 'Bar' }],
+    aliases: new Map([['grupo ejemplo pizza', 'Dominos Pizza']]),
+  }));
+  assert.deepEqual(rows.map((r) => r.payee), ['Mercadona', 'Dominos Pizza', 'McDonald', 'Nowhere Ltd']);
+});
+
+test('payee match uses whole words: no "Unidad" in "Comunidad", short names only as prefix or exact', () => {
+  const { rows } = matchStatements([stmt('sabadell:X', [
+    row({ date: '2026-11-30', amount: -1, payee: 'Comunidad Ejemplo 1' }),
+    row({ date: '2026-11-30', amount: -2, payee: 'REX Game Studios, LLC' }),
+    row({ date: '2026-11-30', amount: -3, payee: 'H M' }),
+    row({ date: '2026-11-30', amount: -4, payee: 'AMAZON' }),
+  ])], ctx({ payees: [{ name: 'Unidad' }, { name: 'Game' }, { name: 'H&M' }, { name: 'Amazon' }] }));
+  assert.deepEqual(rows.map((r) => r.payee), ['Comunidad Ejemplo 1', 'REX Game Studios, LLC', 'H&M', 'Amazon']);
+});
+
+test('category: rule, then payee default, then history; none → null', () => {
+  const { rows } = matchStatements([stmt('sabadell:X', [
+    row({ date: '2026-11-30', amount: -1, payee: 'Netflix' }),
+    row({ date: '2026-11-30', amount: -2, payee: 'Mercadona' }),
+    row({ date: '2026-11-30', amount: -3, payee: 'Zara' }),
+    row({ date: '2026-11-30', amount: -4, payee: 'Unknown' }),
+  ])], ctx({
+    rules: [{ field: 'payee', match_type: 'contains', pattern: 'netflix', category_id: 7 }],
+    payees: [{ name: 'Mercadona', default_category_id: 8 }, { name: 'Zara' }],
+    history: new Map([['zara', 9]]),
+  }));
+  assert.deepEqual(rows.map((r) => r.categoryId), [7, 8, 9, null]);
+});
+
+test('file summary: counts and balance check on the statement end date', () => {
+  const s = stmt('paypal:EUR', [row({ date: '2026-11-20', amount: -2, payee: 'A' }), row({ date: '2026-11-25', amount: 5, payee: 'B' })], { closingBalance: 103 });
+  let asked;
+  const { files } = matchStatements([s], ctx({ balanceAt: (id, d) => { asked = [id, d]; return 100; } }));
+  assert.deepEqual(asked, [5, '2026-11-25']);
+  assert.equal(files[0].count, 2);
+  assert.equal(files[0].newCount, 2);
+  assert.equal(files[0].expectedBalance, 103);
+  assert.equal(files[0].balanceDiff, 0);
+});
+
+test('transfer partner already in Bridge (dup): outgoing row stays an ordinary expense', () => {
+  const out = row({ date: '2026-11-30', amount: -126.6, payee: 'To EUR Personal', kind: 'transfer_hint' });
+  const inn = row({ date: '2026-11-30', amount: 126.6, payee: 'To EUR Personal', kind: 'transfer_hint' });
+  const { rows } = matchStatements([stmt('revolut:Pro:EUR', [out]), stmt('revolut:Bieżące:EUR', [inn])], ctx({ knownRowIds: new Set([inn.id]) }));
+  assert.equal(rows.find((r) => r.id === out.id).status, 'new');
+  assert.equal(rows.find((r) => r.id === inn.id).status, 'dup');
+});
+
+test('refund pair whose purchase is already saved: the refund is a normal new row', () => {
+  const buy = row({ date: '2026-11-30', amount: -15.34, payee: 'KFC', kind: 'refund_pair', pairId: 'refund-1' });
+  const annul = row({ date: '2026-11-30', amount: 15.34, payee: 'KFC', kind: 'refund_pair', pairId: 'refund-1' });
+  const { rows } = matchStatements([stmt('sabadell:X', [buy, annul])], ctx({ knownRowIds: new Set([buy.id]) }));
+  assert.equal(rows.find((r) => r.id === buy.id).status, 'dup');
+  assert.equal(rows.find((r) => r.id === annul.id).status, 'new');
+  assert.equal(rows.find((r) => r.id === annul.id).include, true);
+});
+
+test('exchange partner already imported keeps its dup status', () => {
+  const usd = row({ date: '2026-11-30', amount: -100, currency: 'USD', payee: 'Wymiana na EUR', kind: 'exchange', ts: '2026-11-30 18:21:09' });
+  const eur = row({ date: '2026-11-30', amount: 92, payee: 'Wymiana na EUR', kind: 'exchange', ts: '2026-11-30 18:21:09' });
+  const { rows } = matchStatements([stmt('revolut:Pro:USD', [usd]), stmt('revolut:Pro:EUR', [eur])], ctx({ knownRowIds: new Set([usd.id]) }));
+  assert.equal(rows.find((r) => r.id === usd.id).status, 'dup');
+  assert.equal(rows.find((r) => r.id === eur.id).status, 'new');
+});

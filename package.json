@@ -8,6 +8,7 @@
     "dev:frontend": "vite",
     "dev:backend": "cd backend && npm run dev",
     "build": "vite build",
+    "test": "node --test src/components/import/*.test.ts && cd backend && npm test",
     "preview": "vite preview"
   },
   "dependencies": {
