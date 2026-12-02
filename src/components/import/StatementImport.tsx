@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import type { Account, Category } from '../../types';
 import { statementsService, type StatementFile, type StatementRow, type StatementParseResult } from '../../api/services';
+import { keepEdits, setRowCategory } from './statementRows';
 
 /**
  * Weekly bank statements (Sabadell .xls, Revolut .csv, PayPal .csv) -> review -> QIF for HomeBank desktop.
@@ -64,8 +65,9 @@ export const StatementImport: React.FC<StatementImportProps> = ({ accounts, cate
     setError(null);
     try {
       const res = await statementsService.parse(list, map);
+      const suggested = result?.rows ?? [];
       setResult(res);
-      setRows(res.rows);
+      setRows((prev) => keepEdits(suggested, prev, res.rows));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not read the files');
     } finally {
@@ -96,17 +98,7 @@ export const StatementImport: React.FC<StatementImportProps> = ({ accounts, cate
   const toggle = (row: StatementRow) => setRows((prev) => prev.map((r) =>
     r.id === row.id || (row.status === 'transfer' && r.pairOf === row.id) ? { ...r, include: !row.include } : r));
 
-  const setCategory = (row: StatementRow, value: string) => setRows((prev) => prev.map((r) => {
-    if (value.startsWith('acc:')) {
-      if (r.id === row.id) return { ...r, status: 'transfer', transferAccountId: Number(value.slice(4)), categoryId: null };
-      return r;
-    }
-    const categoryId = value ? Number(value) : null;
-    if (r.id === row.id) return { ...r, categoryId, transferAccountId: null, status: row.status === 'transfer' ? 'new' : r.status };
-    // the hidden incoming side of a transfer becomes an ordinary row again
-    if (row.status === 'transfer' && r.pairOf === row.id) return { ...r, status: 'new', pairOf: undefined };
-    return r;
-  }));
+  const setCategory = (row: StatementRow, value: string) => setRows((prev) => setRowCategory(prev, row, value));
 
   const visible = rows.filter((r) => filter === 'all' ? true
     : filter === 'needcat' ? needsCategory(r)
@@ -196,7 +188,7 @@ export const StatementImport: React.FC<StatementImportProps> = ({ accounts, cate
           <div key={f.filename} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5 border-t border-slate-800 text-sm">
             <span className="flex-[1_1_200px] min-w-0 truncate text-slate-400">{f.filename}</span>
             {f.accountId ? <b className="flex-[0_0_150px] text-slate-100">{f.accountName}</b> : (
-              <select aria-label={`Account for ${f.filename}`} value="" onChange={(e) => setAccountFor(f, e.target.value)}
+              <select aria-label={`Account for ${f.filename}`} value="" disabled={!!busy} onChange={(e) => setAccountFor(f, e.target.value)}
                 className={`${field} flex-[0_0_180px] w-auto border-amber-500`}>
                 <option value="">Choose account…</option>
                 {openAccounts.map((a) => <option key={a.id} value={a.name}>{a.name}</option>)}

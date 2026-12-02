@@ -75,7 +75,6 @@ export function matchStatements(statements, ctx) {
   // Duplicates: own fingerprint first, then one existing transaction per statement line.
   const pool = ctx.existing.map((e) => ({ ...e, used: false }));
   for (const r of rows) {
-    if (r.kind === 'refund_pair') { r.status = 'pair'; r.include = false; continue; }
     if (ctx.knownRowIds.has(r.id)) { r.status = 'dup'; r.include = false; continue; }
     const hit = r.accountId && pool.find((e) => !e.used && e.account_id === r.accountId
       && Math.abs(e.amount - r.amount) < 0.005 && daysBetween(e.date, r.date) <= 3);
@@ -83,11 +82,18 @@ export function matchStatements(statements, ctx) {
     const last = r.accountId && ctx.lastDateByAccount[r.accountId];
     if (last && r.date < last) { r.status = 'older'; r.include = false; }
   }
+  // Charge + refund inside one file cancel out, unless one side was saved earlier: then the other is a normal row.
+  for (const { fileRows } of files) {
+    for (const r of fileRows.filter((x) => x.kind === 'refund_pair' && x.status !== 'dup')) {
+      const other = fileRows.find((x) => x !== r && x.pairId === r.pairId);
+      if (other && other.status !== 'dup') { r.status = 'pair'; r.include = false; }
+    }
+  }
 
   const open = (r) => r.status === 'new' && r.accountId;
   // Currency exchange: both sides stay normal rows (HomeBank cannot import a cross-currency transfer from QIF).
   for (const a of rows.filter((r) => r.kind === 'exchange' && open(r))) {
-    const b = rows.find((x) => x !== a && x.kind === 'exchange' && x.ts === a.ts && x.currency !== a.currency && x.accountId && x.status !== 'exchange');
+    const b = rows.find((x) => x !== a && x.kind === 'exchange' && x.ts === a.ts && x.currency !== a.currency && open(x));
     if (!b) continue;
     for (const [x, y] of [[a, b], [b, a]]) {
       x.status = 'exchange';
@@ -99,11 +105,12 @@ export function matchStatements(statements, ctx) {
   for (const a of rows.filter((r) => open(r) && r.amount < 0)) {
     const b = rows.find((x) => x.accountId && x.accountId !== a.accountId && x.currency === a.currency
       && Math.abs(x.amount + a.amount) < 0.005 && daysBetween(x.date, a.date) <= 2
-      && ['new', 'dup'].includes(x.status) && (a.kind === 'transfer_hint' || x.kind === 'transfer_hint'));
+      && x.status === 'new' && (a.kind === 'transfer_hint' || x.kind === 'transfer_hint'));
     if (!b) continue;
     a.status = 'transfer';
     a.transferAccountId = b.accountId;
-    if (b.status === 'new') { b.status = 'transfer_in'; b.pairOf = a.id; }
+    b.status = 'transfer_in';
+    b.pairOf = a.id;
   }
 
   for (const r of rows) {

@@ -99,6 +99,18 @@ test('Sabadell XLS: account, balance, cleaned payees, refund pair', () => {
   assert.equal(hm.payee, 'H M');
 });
 
+test('Sabadell: two identical purchases and refunds make two separate pairs', () => {
+  const card = 'WITH CARD 4000XXXXXXXX0002 SHOP-Pueblo';
+  const aoa = [['Account: ', 'ES00 0000'], ['Currency: ', 'EUR'], ['Operation date', 'Item', 'Value date', 'Amount', 'Balance'],
+    ['02/12/2026', `ANNUL PRUCHASE ${card}`, '', 20, 100], ['02/12/2026', `ANNUL PRUCHASE ${card}`, '', 20, 80],
+    ['01/12/2026', `PURCHASE ${card}`, '', -20, 60], ['01/12/2026', `PURCHASE ${card}`, '', -20, 80]];
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'Hoja1');
+  const s = parseStatement('x.xls', XLSX.write(wb, { type: 'buffer', bookType: 'biff8' }));
+  assert.ok(s.rows.every((r) => r.kind === 'refund_pair'));
+  assert.equal(new Set(s.rows.map((r) => r.pairId)).size, 2);
+});
+
 test('PayPal: holds skipped, net amounts, foreign payment merged with conversion', () => {
   const s = parseStatement('PAYPAL.CSV', fx('paypal.csv'));
   assert.equal(s.format, 'paypal');

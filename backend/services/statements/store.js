@@ -15,7 +15,7 @@ export async function loadContext(statements) {
     db.all('SELECT id, name, currency, initial_balance FROM accounts ORDER BY name'),
     db.all('SELECT key, account_name FROM statement_accounts'),
     db.all("SELECT account_id, date, amount FROM transactions WHERE date >= date(?, '-5 days')", from),
-    db.all('SELECT account_id, MAX(date) AS last FROM transactions GROUP BY account_id'),
+    db.all("SELECT account_id, MAX(date) AS last FROM transactions WHERE date <= date('now') GROUP BY account_id"),
     db.all('SELECT row_id FROM statement_rows'),
     db.all('SELECT raw, payee FROM payee_aliases'),
     db.all('SELECT name, default_category_id FROM payees'),
@@ -71,7 +71,8 @@ export async function commitRows({ rows, accountMap = {} }) {
     for (const r of todo) {
       const fp = [r.id];
       if (r.status === 'transfer') {
-        const { transferId } = await createTransaction({ type: 'transfer', accountId: r.accountId, targetAccountId: r.transferAccountId,
+        const [from, to] = r.amount < 0 ? [r.accountId, r.transferAccountId] : [r.transferAccountId, r.accountId];
+        const { transferId } = await createTransaction({ type: 'transfer', accountId: from, targetAccountId: to,
           amount: Math.abs(r.amount), date: r.date, memo: r.memo || '' }, { useDbTransaction: false });
         txIds.push(...(await db.all('SELECT id FROM transactions WHERE transfer_id = ?', transferId)).map((t) => t.id));
         const incoming = rows.find((x) => x.pairOf === r.id);
@@ -81,7 +82,7 @@ export async function commitRows({ rows, accountMap = {} }) {
           amount: Math.abs(r.amount), date: r.date, payee: r.payee || '', memo: r.memo || '', categoryId: r.categoryId || null },
         { useDbTransaction: false });
         txIds.push(id);
-        if (r.bankPayee && r.payee && r.bankPayee !== r.payee) {
+        if (['new', 'older'].includes(r.status) && r.bankPayee && r.payee && r.bankPayee !== r.payee) {
           await db.run('INSERT INTO payee_aliases (raw, payee) VALUES (?, ?) ON CONFLICT(raw) DO UPDATE SET payee = excluded.payee',
             r.bankPayee.toLowerCase(), r.payee);
         }

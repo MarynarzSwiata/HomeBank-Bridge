@@ -15,7 +15,8 @@ before(async () => {
   await db.exec(`
     INSERT INTO accounts (id, name, currency, initial_balance) VALUES (2, 'Revolut EUR', 'EUR', 100), (3, 'Revolut PRO EUR', 'EUR', 0);
     INSERT INTO categories (id, name, type, parent_id) VALUES (10, '2. Zakupy', '-', NULL), (11, 'Spożywcze', '-', 10);
-    INSERT INTO transactions (account_id, date, payee, amount) VALUES (2, '2026-11-01', 'Old', -10), (2, '2026-12-05', 'Later', -50);
+    INSERT INTO transactions (account_id, date, payee, amount) VALUES (2, '2026-11-01', 'Old', -10), (2, '2026-12-01', 'Later', -50),
+      (2, date('now', '+30 days'), 'Planned rent', -700);
   `);
 });
 after(async () => { await closeDb(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -70,9 +71,20 @@ test('invalid input is rejected with 400', async () => {
 test('context: balances on a date, last dates, known ids, aliases', async () => {
   const ctx = await loadContext([{ periodTo: '2026-11-30', periodFrom: '2026-11-01' }]);
   assert.equal(ctx.balanceAt(2, '2026-11-30'), round(100 - 10 + 126.6));
-  assert.equal(ctx.lastDateByAccount[2], '2026-12-05');
+  assert.equal(ctx.lastDateByAccount[2], '2026-12-01'); // future-dated entries do not count
   assert.ok(ctx.knownRowIds.has('a3'));
   assert.equal(ctx.aliases.get('mercadona centro'), 'Mercadona');
   assert.ok(ctx.existing.some((e) => e.account_id === 2 && e.amount === -10));
 });
 const round = (n) => Math.round(n * 100) / 100;
+
+test('manual transfer on an incoming row moves money INTO the statement account', async () => {
+  await commitRows({ rows: [{ id: 'd1', accountId: 2, date: '2026-11-20', amount: 40, payee: 'From PRO', bankPayee: 'From PRO', memo: '', status: 'transfer', transferAccountId: 3, include: true }] });
+  const tx = await db.all("SELECT account_id, amount FROM transactions WHERE date = '2026-11-20' AND transfer_id IS NOT NULL ORDER BY account_id");
+  assert.deepEqual(tx.map((t) => [t.account_id, t.amount]), [[2, 40], [3, -40]]);
+});
+
+test('exchange rows do not store a payee alias', async () => {
+  await commitRows({ rows: [{ id: 'e1', accountId: 3, date: '2026-11-21', amount: 50, payee: 'Revolut EUR', bankPayee: 'Wymiana na EUR', memo: '', status: 'exchange', include: true }] });
+  assert.equal(await db.get("SELECT payee FROM payee_aliases WHERE raw = 'wymiana na eur'"), undefined);
+});

@@ -154,3 +154,28 @@ test('file summary: counts and balance check on the statement end date', () => {
   assert.equal(files[0].expectedBalance, 103);
   assert.equal(files[0].balanceDiff, 0);
 });
+
+test('transfer partner already in Bridge (dup): outgoing row stays an ordinary expense', () => {
+  const out = row({ date: '2026-11-30', amount: -126.6, payee: 'To EUR Personal', kind: 'transfer_hint' });
+  const inn = row({ date: '2026-11-30', amount: 126.6, payee: 'To EUR Personal', kind: 'transfer_hint' });
+  const { rows } = matchStatements([stmt('revolut:Pro:EUR', [out]), stmt('revolut:Bieżące:EUR', [inn])], ctx({ knownRowIds: new Set([inn.id]) }));
+  assert.equal(rows.find((r) => r.id === out.id).status, 'new');
+  assert.equal(rows.find((r) => r.id === inn.id).status, 'dup');
+});
+
+test('refund pair whose purchase is already saved: the refund is a normal new row', () => {
+  const buy = row({ date: '2026-11-30', amount: -15.34, payee: 'KFC', kind: 'refund_pair', pairId: 'refund-1' });
+  const annul = row({ date: '2026-11-30', amount: 15.34, payee: 'KFC', kind: 'refund_pair', pairId: 'refund-1' });
+  const { rows } = matchStatements([stmt('sabadell:X', [buy, annul])], ctx({ knownRowIds: new Set([buy.id]) }));
+  assert.equal(rows.find((r) => r.id === buy.id).status, 'dup');
+  assert.equal(rows.find((r) => r.id === annul.id).status, 'new');
+  assert.equal(rows.find((r) => r.id === annul.id).include, true);
+});
+
+test('exchange partner already imported keeps its dup status', () => {
+  const usd = row({ date: '2026-11-30', amount: -100, currency: 'USD', payee: 'Wymiana na EUR', kind: 'exchange', ts: '2026-11-30 18:21:09' });
+  const eur = row({ date: '2026-11-30', amount: 92, payee: 'Wymiana na EUR', kind: 'exchange', ts: '2026-11-30 18:21:09' });
+  const { rows } = matchStatements([stmt('revolut:Pro:USD', [usd]), stmt('revolut:Pro:EUR', [eur])], ctx({ knownRowIds: new Set([usd.id]) }));
+  assert.equal(rows.find((r) => r.id === usd.id).status, 'dup');
+  assert.equal(rows.find((r) => r.id === eur.id).status, 'new');
+});
