@@ -58,6 +58,7 @@ export interface ApiExportLog {
   timestamp: string;
   filename: string;
   count: number;
+  has_transactions: number;
 }
 
 // Request types

@@ -1823,7 +1823,7 @@ const App: React.FC = () => {
 
           {/* ... Rest of the file content (export_log, options) ... */}
           {activeTab === "export_log" && (
-            <ExportHistoryView exportLogHook={exportLogHook} />
+            <ExportHistoryView exportLogHook={exportLogHook} dateFormat={dateFormat} decimalSeparator={decimalSeparator} />
           )}
 
           {activeTab === "options" && (

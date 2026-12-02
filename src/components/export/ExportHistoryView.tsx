@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import type { UseExportLogResult } from '../../hooks/useExportLog';
 import { exportLogService } from '../../api/services';
 import type { ExportLog } from '../../types';
+import { triggerDownload } from '../../utils/exportUtils';
 import { 
   ActionBar, 
   Card, 
@@ -11,10 +12,20 @@ import {
 
 interface ExportHistoryViewProps {
   exportLogHook: UseExportLogResult;
+  dateFormat: string;
+  decimalSeparator: string;
 }
 
+type FileFormat = 'qif' | 'csv';
+const originalFormat = (log: ExportLog): FileFormat => (/\.qif$/i.test(log.filename) ? 'qif' : 'csv');
+// The other format is built from the entry's transactions, so entries without any (category/payee exports) keep one button.
+const formatsFor = (log: ExportLog): FileFormat[] =>
+  (['qif', 'csv'] as FileFormat[]).filter((f) => f === originalFormat(log) || log.hasTransactions);
+
 export const ExportHistoryView: React.FC<ExportHistoryViewProps> = ({
-  exportLogHook
+  exportLogHook,
+  dateFormat,
+  decimalSeparator
 }) => {
   const [expandedLogId, setExpandedLogId] = useState<number | null>(null);
   const [previewContent, setPreviewContent] = useState<string | null>(null);
@@ -22,9 +33,12 @@ export const ExportHistoryView: React.FC<ExportHistoryViewProps> = ({
   const [confirmDelete, setConfirmDelete] = useState<ExportLog | null>(null);
   const [showClearAllConfirm, setShowClearAllConfirm] = useState(false);
 
-  const handleDownload = async (log: ExportLog) => {
+  const handleDownload = async (log: ExportLog, format: FileFormat) => {
     try {
-      await exportLogService.downloadLog(log.id);
+      const { files } = await exportLogService.getFiles(log.id, format, { dateFormat, decimalSeparator });
+      for (const f of files) {
+        triggerDownload(f.content, f.filename, format === 'qif' ? 'text/plain;charset=utf-8;' : 'text/csv;charset=utf-8;');
+      }
     } catch (err) {
       console.error('Download failed', err);
     }
@@ -139,14 +153,17 @@ export const ExportHistoryView: React.FC<ExportHistoryViewProps> = ({
                       >
                         {isExpanded ? 'Refresh' : 'Preview'}
                       </Button>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        className="flex-1 sm:flex-none py-3 px-6 h-12 sm:h-auto rounded-2xl sm:rounded-xl shadow-lg shadow-indigo-500/10"
-                        onClick={() => handleDownload(log)}
-                      >
-                        Download
-                      </Button>
+                      {formatsFor(log).map((format) => (
+                        <Button
+                          key={format}
+                          variant="primary"
+                          size="sm"
+                          className="flex-1 sm:flex-none py-3 px-4 h-12 sm:h-auto rounded-2xl sm:rounded-xl shadow-lg shadow-indigo-500/10"
+                          onClick={() => handleDownload(log, format)}
+                        >
+                          {format.toUpperCase()}
+                        </Button>
+                      ))}
                       <button 
                         onClick={() => setConfirmDelete(log)}
                         className="w-12 h-12 sm:w-10 sm:h-10 flex items-center justify-center shrink-0 rounded-2xl sm:rounded-xl text-slate-500 hover:text-rose-500 hover:bg-rose-500/10 transition-all border border-slate-800 sm:border-none group/del"

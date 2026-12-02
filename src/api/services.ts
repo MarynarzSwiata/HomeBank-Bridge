@@ -454,6 +454,13 @@ export const exportLogService = {
     return api.get('/export-log');
   },
 
+  /** The entry as QIF or CSV (CSV generated from several accounts comes as one file per account). */
+  async getFiles(id: number, format: 'qif' | 'csv', opts: { dateFormat: string; decimalSeparator: string }):
+    Promise<{ files: { filename: string; content: string }[] }> {
+    const qs = new URLSearchParams({ format, ...opts });
+    return api.get(`/export-log/${id}/files?${qs}`);
+  },
+
   async createLog(data: { filename: string; count: number; csv_content: string; transactionIds?: number[] }): Promise<{ id: number }> {
     const API_BASE = import.meta.env.VITE_API_URL || '/api';
     const response = await fetch(`${API_BASE}/export-log`, {
@@ -463,22 +470,6 @@ export const exportLogService = {
     });
     if (!response.ok) throw new Error('Failed to create log');
     return response.json();
-  },
-
-  async downloadLog(id: number, filename?: string): Promise<void> {
-    const API_BASE = import.meta.env.VITE_API_URL || '/api';
-    const response = await fetch(`${API_BASE}/export-log/${id}/download`);
-    if (!response.ok) throw new Error('Download failed');
-    
-    const blob = await response.blob();
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    if (filename) a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    window.URL.revokeObjectURL(url);
-    document.body.removeChild(a);
   },
 
   async getPreview(id: number): Promise<string> {

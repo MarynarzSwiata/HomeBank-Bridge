@@ -65,4 +65,5 @@ export const adaptExportLog = (apiLog: ApiExportLog): ExportLog => ({
   timestamp: apiLog.timestamp,
   filename: apiLog.filename,
   count: apiLog.count,
+  hasTransactions: !!apiLog.has_transactions,
 });
