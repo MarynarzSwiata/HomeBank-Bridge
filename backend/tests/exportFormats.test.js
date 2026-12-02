@@ -17,7 +17,8 @@ const emptyLog = { id: 4, filename: 'categories_2026-11-30.csv', csv_content: 'a
 before(async () => {
   await runMigrations();
   await db.exec(`
-    INSERT INTO accounts (id, name, currency) VALUES (1, 'Sabadell', 'EUR'), (2, 'Revolut EUR/PRO', 'EUR');
+    INSERT INTO accounts (id, name, currency) VALUES (1, 'Sabadell', 'EUR'), (2, 'Revolut EUR/PRO', 'EUR'),
+      (5, 'Savings', 'EUR'), (6, 'Savings', 'EUR');
     INSERT INTO categories (id, name, type, parent_id) VALUES (10, '2. Zakupy', '-', NULL), (11, 'Spożywcze', '-', 10),
       (20, 'Internal Transfer', ' ', NULL);
     INSERT INTO transactions (id, account_id, date, payee, amount, category_id, payment_type, memo, transfer_id, export_log_id) VALUES
@@ -25,7 +26,10 @@ before(async () => {
       (101, 1, '2026-11-30', 'Transfer to Revolut EUR/PRO', -126.6, 20, 5, '', 'u1', 1),
       (102, 2, '2026-11-30', 'Transfer from Sabadell', 126.6, 20, 5, '', 'u1', 1),
       (103, 1, '2026-11-20', 'Lone transfer', -50, 20, 5, '', 'u2', 2),
-      (104, 2, '2026-11-20', 'Transfer from Sabadell', 50, 20, 5, '', 'u2', 3);
+      (104, 2, '2026-11-20', 'Transfer from Sabadell', 50, 20, 5, '', 'u2', 3),
+      (110, 5, '2026-11-05', 'Zero out', 0, 20, 5, '', 'u3', 5),
+      (111, 6, '2026-11-05', 'Zero in', 0, 20, 5, '', 'u3', 5),
+      (120, 1, '2026-10-01', 'Old', -5, NULL, 0, '', NULL, 6);
   `);
 });
 after(async () => { await closeDb(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -73,4 +77,22 @@ test('CSV is one file per account, in the transactions export format', async () 
 
 test('other format of an entry without linked transactions is empty', async () => {
   assert.deepEqual(await buildLogFiles(emptyLog, 'qif'), []);
+});
+
+test('a transfer pair without opposite signs stays as two plain rows', async () => {
+  const [file] = await buildLogFiles({ id: 5, filename: 'z.csv', csv_content: 'x' }, 'qif');
+  assert.match(file.content, /PZero out/);
+  assert.match(file.content, /PZero in/);
+  assert.doesNotMatch(file.content, /L\[/);
+});
+
+test('CSV keeps two accounts with the same name in separate files', async () => {
+  const files = await buildLogFiles({ id: 5, filename: 'z.qif', csv_content: 'x' }, 'csv');
+  assert.equal(files.length, 2);
+  assert.notEqual(files[0].filename, files[1].filename);
+});
+
+test('an old entry without a stored file is generated in its own format too', async () => {
+  const files = await buildLogFiles({ id: 6, filename: 'old.csv', csv_content: null }, 'csv');
+  assert.deepEqual(files, [{ filename: 'old-Sabadell.csv', content: '01-10-2026;0;;Old;;-5,00;;' }]);
 });

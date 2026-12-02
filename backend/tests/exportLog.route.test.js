@@ -57,7 +57,8 @@ test('unknown entry is 404', async () => {
 });
 
 test('bad parameters are 400', async () => {
-  for (const qs of ['format=xls', '', 'format=csv&dateFormat=DD.MM.YYYY', 'format=csv&decimalSeparator=%3B']) {
+  for (const qs of ['format=xls', '', 'format=csv&dateFormat=DD.MM.YYYY', 'format=csv&decimalSeparator=%3B',
+    'format=csv&decimalSeparator=.&decimalSeparator=,', 'format=qif&format=csv']) {
     assert.equal((await files(1, qs)).status, 400, qs);
   }
 });

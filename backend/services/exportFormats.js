@@ -29,7 +29,8 @@ export function formatCsvRow(t, { dateFormat = 'DD-MM-YYYY', decimalSeparator = 
 function logTransactions(logId) {
   return db.all(`
     SELECT t.id, t.account_id, a.name AS account_name, t.date, t.payee, t.memo, t.amount, t.payment_type, t.tags,
-      t.category_id, c.name AS category_name, pc.name AS parent_category_name, o.account_id AS other_account_id
+      t.category_id, c.name AS category_name, pc.name AS parent_category_name, o.account_id AS other_account_id,
+      o.amount AS other_amount
     FROM transactions t
     JOIN accounts a ON t.account_id = a.id
     LEFT JOIN categories c ON t.category_id = c.id
@@ -49,7 +50,8 @@ const safeName = (s) => s.replace(/[/\\?%*:|"<>]/g, '-');
  * from the linked transactions (QIF: one file; CSV: one file per account, as HomeBank imports CSV into one account).
  */
 export async function buildLogFiles(log, format, opts = {}) {
-  if (format === originalFormat(log.filename)) return [{ filename: log.filename, content: log.csv_content ?? '' }];
+  // Entries from before migration 002 have no stored file: generate those like the other format.
+  if (format === originalFormat(log.filename) && log.csv_content != null) return [{ filename: log.filename, content: log.csv_content }];
   const rows = await logTransactions(log.id);
   if (!rows.length) return [];
 
@@ -57,7 +59,8 @@ export async function buildLogFiles(log, format, opts = {}) {
     // A transfer is written once, on the outgoing side, only when both sides are in this entry (CL-133 decision);
     // a lone side stays a plain row, as in the CSV, or HomeBank would create the other side again.
     const qifRows = rows.map((t) => {
-      const paired = t.other_account_id != null;
+      // Sides with the same sign (bad data, zero amounts) cannot be told apart: keep both as plain rows.
+      const paired = t.other_account_id != null && t.amount * t.other_amount < 0;
       return {
         include: true, accountId: t.account_id, date: t.date.substring(0, 10), amount: t.amount, payee: t.payee,
         memo: t.memo, categoryId: t.category_id,
@@ -71,11 +74,14 @@ export async function buildLogFiles(log, format, opts = {}) {
 
   const byAccount = new Map();
   for (const t of rows) {
-    if (!byAccount.has(t.account_name)) byAccount.set(t.account_name, []);
-    byAccount.get(t.account_name).push(formatCsvRow(t, opts));
+    if (!byAccount.has(t.account_id)) byAccount.set(t.account_id, { name: t.account_name, lines: [] });
+    byAccount.get(t.account_id).lines.push(formatCsvRow(t, opts));
   }
-  return [...byAccount].map(([name, lines]) => ({
-    filename: `${baseName(log.filename)}-${safeName(name)}.csv`,
-    content: lines.join('\r\n'),
-  }));
+  const used = new Set();
+  return [...byAccount.values()].map(({ name, lines }) => {
+    let filename = `${baseName(log.filename)}-${safeName(name)}.csv`;
+    for (let n = 2; used.has(filename); n++) filename = `${baseName(log.filename)}-${safeName(name)}-${n}.csv`;
+    used.add(filename);
+    return { filename, content: lines.join('\r\n') };
+  });
 }

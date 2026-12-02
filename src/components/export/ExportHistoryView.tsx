@@ -41,6 +41,8 @@ export const ExportHistoryView: React.FC<ExportHistoryViewProps> = ({
       }
     } catch (err) {
       console.error('Download failed', err);
+      // The entry may have lost its transactions since the list loaded: reload so the buttons match.
+      await exportLogHook.refresh();
     }
   };
 
@@ -119,7 +121,7 @@ export const ExportHistoryView: React.FC<ExportHistoryViewProps> = ({
                 variant={isExpanded ? 'default' : 'subtle'}
                 className={`group ${isExpanded ? 'ring-2 ring-indigo-500/50' : ''}`}
               >
-                <div className="flex flex-col gap-4 p-5 sm:p-0">
+                <div className="flex flex-col gap-4 p-5 lg:p-0">
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
                     <div className="flex items-center gap-4 sm:gap-6 min-w-0">
                       {/* Desktop only icon */}
