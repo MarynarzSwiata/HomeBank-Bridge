@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import type { UseExportLogResult } from '../../hooks/useExportLog';
 import { exportLogService } from '../../api/services';
 import type { ExportLog } from '../../types';
+import { triggerDownload } from '../../utils/exportUtils';
 import { 
   ActionBar, 
   Card, 
@@ -11,10 +12,20 @@ import {
 
 interface ExportHistoryViewProps {
   exportLogHook: UseExportLogResult;
+  dateFormat: string;
+  decimalSeparator: string;
 }
 
+type FileFormat = 'qif' | 'csv';
+const originalFormat = (log: ExportLog): FileFormat => (/\.qif$/i.test(log.filename) ? 'qif' : 'csv');
+// The other format is built from the entry's transactions, so entries without any (category/payee exports) keep one button.
+const formatsFor = (log: ExportLog): FileFormat[] =>
+  (['qif', 'csv'] as FileFormat[]).filter((f) => f === originalFormat(log) || log.hasTransactions);
+
 export const ExportHistoryView: React.FC<ExportHistoryViewProps> = ({
-  exportLogHook
+  exportLogHook,
+  dateFormat,
+  decimalSeparator
 }) => {
   const [expandedLogId, setExpandedLogId] = useState<number | null>(null);
   const [previewContent, setPreviewContent] = useState<string | null>(null);
@@ -22,11 +33,16 @@ export const ExportHistoryView: React.FC<ExportHistoryViewProps> = ({
   const [confirmDelete, setConfirmDelete] = useState<ExportLog | null>(null);
   const [showClearAllConfirm, setShowClearAllConfirm] = useState(false);
 
-  const handleDownload = async (log: ExportLog) => {
+  const handleDownload = async (log: ExportLog, format: FileFormat) => {
     try {
-      await exportLogService.downloadLog(log.id);
+      const { files } = await exportLogService.getFiles(log.id, format, { dateFormat, decimalSeparator });
+      for (const f of files) {
+        triggerDownload(f.content, f.filename, format === 'qif' ? 'text/plain;charset=utf-8;' : 'text/csv;charset=utf-8;');
+      }
     } catch (err) {
       console.error('Download failed', err);
+      // The entry may have lost its transactions since the list loaded: reload so the buttons match.
+      await exportLogHook.refresh().catch(() => {});
     }
   };
 
@@ -90,7 +106,7 @@ export const ExportHistoryView: React.FC<ExportHistoryViewProps> = ({
         }
       />
 
-      <div className="grid gap-4 pb-20">
+      <div className="grid grid-cols-1 gap-4 pb-20">
         {exportLogHook.exportLogs.length === 0 ? (
           <div className="p-12 text-center border-2 border-dashed border-slate-800 rounded-3xl">
             <p className="text-slate-600 font-bold">No exports recorded yet.</p>
@@ -105,8 +121,8 @@ export const ExportHistoryView: React.FC<ExportHistoryViewProps> = ({
                 variant={isExpanded ? 'default' : 'subtle'}
                 className={`group ${isExpanded ? 'ring-2 ring-indigo-500/50' : ''}`}
               >
-                <div className="flex flex-col gap-4 p-5 sm:p-0">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+                <div className="flex flex-col gap-4 p-5 lg:p-0">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
                     <div className="flex items-center gap-4 sm:gap-6 min-w-0">
                       {/* Desktop only icon */}
                       <div className={`hidden sm:flex w-12 h-12 rounded-2xl items-center justify-center shrink-0 transition-colors ${
@@ -139,14 +155,17 @@ export const ExportHistoryView: React.FC<ExportHistoryViewProps> = ({
                       >
                         {isExpanded ? 'Refresh' : 'Preview'}
                       </Button>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        className="flex-1 sm:flex-none py-3 px-6 h-12 sm:h-auto rounded-2xl sm:rounded-xl shadow-lg shadow-indigo-500/10"
-                        onClick={() => handleDownload(log)}
-                      >
-                        Download
-                      </Button>
+                      {formatsFor(log).map((format) => (
+                        <Button
+                          key={format}
+                          variant="primary"
+                          size="sm"
+                          className="flex-1 sm:flex-none py-3 px-4 h-12 sm:h-auto rounded-2xl sm:rounded-xl shadow-lg shadow-indigo-500/10"
+                          onClick={() => handleDownload(log, format)}
+                        >
+                          {format.toUpperCase()}
+                        </Button>
+                      ))}
                       <button 
                         onClick={() => setConfirmDelete(log)}
                         className="w-12 h-12 sm:w-10 sm:h-10 flex items-center justify-center shrink-0 rounded-2xl sm:rounded-xl text-slate-500 hover:text-rose-500 hover:bg-rose-500/10 transition-all border border-slate-800 sm:border-none group/del"

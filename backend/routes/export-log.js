@@ -1,5 +1,8 @@
 import express from 'express';
+import { query } from 'express-validator';
 import db from '../db/index.js';
+import { validate } from '../middleware/validation.js';
+import { buildLogFiles } from '../services/exportFormats.js';
 
 const router = express.Router();
 
@@ -7,7 +10,8 @@ const router = express.Router();
 router.get('/', async (req, res, next) => {
   try {
     const logs = await db.all(`
-      SELECT id, timestamp, filename, count
+      SELECT id, timestamp, filename, count,
+        EXISTS (SELECT 1 FROM transactions t WHERE t.export_log_id = export_log.id) AS has_transactions
       FROM export_log
       ORDER BY id DESC
     `);
@@ -65,26 +69,29 @@ router.post('/', async (req, res, next) => {
   }
 });
 
-// GET /api/export-log/:id/download - Download CSV from log
-router.get('/:id/download', async (req, res, next) => {
-  try {
-    const log = await db.get('SELECT filename, csv_content FROM export_log WHERE id = ?', req.params.id);
-    if (!log) return res.status(404).json({ error: 'Log not found' });
-
-    // Security: Sanitize filename for Content-Disposition header
-    // Stricter sanitization: remove CR/LF and everything that's not alphanumeric, dot, dash, or underscore
-    // This prevents header injection even if " is bypassed
-    const safeFilename = log.filename
-      .replace(/[\r\n]/g, '') // Strip CR/LF entirely
-      .replace(/[^a-zA-Z0-9._-]/g, '_'); // Replace other unsafe characters with underscore
-    
-    res.setHeader('Content-Type', 'text/csv');
-    res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
-    res.send(log.csv_content);
-  } catch (err) {
-    next(err);
+// GET /api/export-log/:id/files?format=qif|csv - the entry as QIF or CSV: stored file in its own format,
+// otherwise generated from its transactions (CL-135)
+router.get('/:id/files',
+  [
+    // isString first: a repeated parameter arrives as an array, which isIn checks element by element
+    query('format').isString().isIn(['qif', 'csv']),
+    query('dateFormat').optional().isString().isIn(['DD-MM-YYYY', 'MM-DD-YYYY', 'YYYY-MM-DD']),
+    query('decimalSeparator').optional().isString().isIn([',', '.']),
+    validate,
+  ],
+  async (req, res, next) => {
+    try {
+      const log = await db.get('SELECT id, filename, csv_content FROM export_log WHERE id = ?', req.params.id);
+      if (!log) return res.status(404).json({ error: 'Log not found' });
+      const { format, dateFormat, decimalSeparator } = req.query;
+      const files = await buildLogFiles(log, format, { dateFormat, decimalSeparator });
+      if (!files.length) return res.status(404).json({ error: 'No transactions linked to this export' });
+      res.json({ files });
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
 // GET /api/export-log/:id/preview - Preview previously exported CSV (as JSON)
 router.get('/:id/preview', async (req, res, next) => {

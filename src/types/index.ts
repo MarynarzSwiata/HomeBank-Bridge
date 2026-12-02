@@ -81,6 +81,7 @@ export interface ExportLog {
   timestamp: string;
   filename: string;
   count: number;
+  hasTransactions: boolean;
 }
 
 export interface ImportPreview {
