@@ -38,7 +38,7 @@ function logTransactions(logId) {
     LEFT JOIN transactions o ON t.transfer_id IS NOT NULL AND o.transfer_id = t.transfer_id AND o.id <> t.id
       AND o.export_log_id = t.export_log_id
     WHERE t.export_log_id = ?
-    ORDER BY a.name ASC, t.date DESC, t.id DESC`, logId);
+    ORDER BY a.name ASC, a.id ASC, t.date DESC, t.id DESC`, logId);
 }
 
 export const originalFormat = (filename) => (/\.qif$/i.test(filename) ? 'qif' : 'csv');

@@ -42,7 +42,7 @@ export const ExportHistoryView: React.FC<ExportHistoryViewProps> = ({
     } catch (err) {
       console.error('Download failed', err);
       // The entry may have lost its transactions since the list loaded: reload so the buttons match.
-      await exportLogHook.refresh();
+      await exportLogHook.refresh().catch(() => {});
     }
   };
 
