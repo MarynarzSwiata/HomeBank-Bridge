@@ -7,11 +7,11 @@ const badRequest = (message) => Object.assign(new Error(message), { status: 400 
 const round2 = (n) => Math.round(n * 100) / 100;
 const STATUSES = new Set(['new', 'gone', 'dup', 'older', 'pair', 'transfer', 'transfer_in', 'exchange']);
 
-/** Exported statement lines: row id → account it was saved to and its transaction (null when unknown or deleted). */
+/** Exported statement lines: row id → account it was saved to, its transaction (null when unknown or deleted), deleted or not. */
 async function loadKnown() {
-  const rows = await db.all(`SELECT s.row_id, s.account_name, t.id AS tx_id
+  const rows = await db.all(`SELECT s.row_id, s.account_name, s.transaction_id, t.id AS tx_id
     FROM statement_rows s LEFT JOIN transactions t ON t.id = s.transaction_id`);
-  return new Map(rows.map((r) => [r.row_id, { accountName: r.account_name, txId: r.tx_id }]));
+  return new Map(rows.map((r) => [r.row_id, { accountName: r.account_name, txId: r.tx_id, deleted: !!r.transaction_id && !r.tx_id }]));
 }
 
 /** Everything matchStatements needs from the database, for the dates covered by the statements. */
@@ -66,7 +66,8 @@ let lastCommit = Promise.resolve();
 
 /**
  * Save the accepted rows in Bridge and return the QIF for HomeBank. Rows saved earlier are skipped; one whose
- * transaction was deleted is saved again only when the user saw that warning (warn = 'gone').
+ * transaction was deleted is saved again only when the user saw a warning (`warn`). A transfer whose other side seems
+ * to be entered already returns { needsConfirm: n } and saves nothing, until called with `confirmed`.
  * One commit at a time: a double submit must see the rows of the first one.
  */
 export function commitRows(input) {
@@ -75,13 +76,21 @@ export function commitRows(input) {
   return run;
 }
 
-async function commit({ rows, accountMap = {} }) {
+async function commit({ rows, accountMap = {}, confirmed = false }) {
   validate(rows);
   const known = await loadKnown();
-  const canSave = (r) => !known.has(r.id) || (!known.get(r.id).txId && r.warn === 'gone');
+  const canSave = (r) => !known.has(r.id) || (!known.get(r.id).txId && !!r.warn);
   const todo = rows.filter((r) => r.include && r.status !== 'transfer_in' && canSave(r));
   if (todo.some((r) => r.status === 'transfer' && rows.some((x) => x.pairOf === r.id && !canSave(x)))) {
     throw badRequest('The other side of a transfer was saved meanwhile. Open another page and come back to refresh the review.');
+  }
+  if (!confirmed) {
+    let needsConfirm = 0;
+    for (const r of todo.filter((x) => x.status === 'transfer' && !x.warn && !rows.some((y) => y.pairOf === x.id))) {
+      if (await db.get(`SELECT 1 FROM transactions WHERE account_id = ? AND ABS(amount + ?) < 0.005
+        AND ABS(julianday(date) - julianday(?)) <= 2`, r.transferAccountId, r.amount, r.date)) needsConfirm++;
+    }
+    if (needsConfirm) return { qif: '', filename: '', count: 0, needsConfirm };
   }
   const accounts = await db.all('SELECT id, name FROM accounts');
   const accName = (id) => accounts.find((a) => a.id === id)?.name ?? '';

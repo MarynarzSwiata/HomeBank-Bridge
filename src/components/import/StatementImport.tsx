@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Account, Category } from '../../types';
 import { statementsService, type StatementFile, type StatementRow, type StatementParseResult } from '../../api/services';
 import { ConfirmModal } from '../common';
-import { doubleRisk, keepEdits, releaseOrphans, setRowCategory, toggleRow } from './statementRows';
+import { doubleRisk, dropMissing, keepEdits, releaseOrphans, setRowCategory, toggleRow } from './statementRows';
 
 /**
  * Weekly bank statements (Sabadell .xls, Revolut .csv, PayPal .csv) -> review -> QIF for HomeBank desktop.
@@ -92,7 +92,7 @@ export const StatementImport: React.FC<StatementImportProps> = ({ active, accoun
   const [busy, setBusy] = useState<'parse' | 'save' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [confirm, setConfirm] = useState<{ kind: 'discard' | 'save' } | { kind: 'remove'; filename: string } | null>(null);
+  const [confirm, setConfirm] = useState<{ kind: 'discard' | 'save' } | { kind: 'transfers'; count: number } | { kind: 'remove'; filename: string } | null>(null);
 
   const catOptions = useMemo(() => flatCategoryOptions(categories), [categories]);
   const openAccounts = accounts.filter((a) => !a.closed);
@@ -108,7 +108,8 @@ export const StatementImport: React.FC<StatementImportProps> = ({ active, accoun
       setFiles(list);
       setAccountMap(map);
       setResult(res);
-      setRows((prev) => releaseOrphans(keepEdits(suggested, prev, res.rows)));
+      setRows((prev) => releaseOrphans(dropMissing(keepEdits(suggested, prev, res.rows),
+        new Set(accounts.map((a) => a.id)), new Set(catOptions.map((c) => c.id)))));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not read the files');
     } finally {
@@ -117,7 +118,7 @@ export const StatementImport: React.FC<StatementImportProps> = ({ active, accoun
   };
 
   const addFiles = (picked: FileList | null) => {
-    if (!picked?.length) return;
+    if (busy || !picked?.length) return;
     parse([...files.filter((f) => ![...picked].some((p) => p.name === f.name)), ...picked], accountMap);
     if (inputRef.current) inputRef.current.value = '';
   };
@@ -157,12 +158,13 @@ export const StatementImport: React.FC<StatementImportProps> = ({ active, accoun
   const missingCat = rows.filter(needsCategory).length;
   const missingAccount = rows.some((r) => r.include && !r.accountId);
 
-  const save = async () => {
+  const save = async (confirmed = false) => {
     setBusy('save');
     setError(null);
     try {
       const fullMap = Object.fromEntries((result?.files || []).filter((f) => f.accountName).map((f) => [f.accountKey, f.accountName as string]));
-      const res = await statementsService.commit(rows.filter((r) => r.include), fullMap);
+      const res = await statementsService.commit(rows.filter((r) => r.include).map((r) => ({ ...r, warn: doubleRisk(rows, r) })), fullMap, confirmed);
+      if (res.needsConfirm) return setConfirm({ kind: 'transfers', count: res.needsConfirm });
       if (res.count) {
         const url = URL.createObjectURL(new Blob([res.qif], { type: 'application/qif' }));
         const a = document.createElement('a');
@@ -188,7 +190,7 @@ export const StatementImport: React.FC<StatementImportProps> = ({ active, accoun
       value={r.status === 'transfer' ? `acc:${r.transferAccountId}` : r.categoryId ?? ''}
       onChange={(e) => setCategory(r, e.target.value)}
       disabled={!r.include || locked(r)}
-      className={`${cls} ${needsCategory(r) ? 'border-amber-500 text-amber-400' : 'border-slate-800 text-slate-100'}`}
+      className={`${cls} ${needsCategory(r) ? '!border-amber-500 !text-amber-400' : ''}`}
     >
       <option value="">Choose category…</option>
       <optgroup label="Transfer to account">
@@ -343,15 +345,15 @@ export const StatementImport: React.FC<StatementImportProps> = ({ active, accoun
       )}
 
       <ConfirmModal
-        isOpen={confirm?.kind === 'save'}
+        isOpen={confirm?.kind === 'save' || confirm?.kind === 'transfers'}
         title="Add possible duplicates?"
-        message={<>
+        message={confirm?.kind === 'transfers' ? <p>{plural(confirm.count, 'transfer seems', 'transfers seem')} to be entered already on the other account. If so, the entry will appear twice and the balance will be wrong.</p> : <>
           {duplicates > 0 && <p>{plural(duplicates, 'ticked row', 'ticked rows')} may already be in HomeBank. If so, the entry will appear twice and the balance will be wrong.</p>}
           {exportedBefore > 0 && <p className={duplicates ? 'mt-3' : ''}>{plural(exportedBefore, 'ticked row was', 'ticked rows were')} exported before. Delete the old entry in HomeBank first, otherwise it will appear twice.</p>}
         </>}
         confirmLabel="Save anyway"
         cancelLabel="Go back"
-        onConfirm={() => { setConfirm(null); save(); }}
+        onConfirm={() => { const confirmed = confirm?.kind === 'transfers'; setConfirm(null); save(confirmed); }}
         onCancel={() => setConfirm(null)}
       />
       <ConfirmModal

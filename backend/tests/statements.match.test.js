@@ -255,3 +255,12 @@ test('old fingerprints: the current account is searched before the saved one, in
     assert.deepEqual(rows.map((r) => r.status), ['saved', 'saved']);
   }
 });
+
+test('deleted transaction with a similar one nearby is a possible duplicate, not locked', () => {
+  const a = row({ date: '2026-12-07', amount: -1.5, payee: 'Cafe' });
+  const { rows } = matchStatements([stmt('paypal:EUR', [a])], ctx({
+    existing: [{ id: 8, account_id: 5, date: '2026-12-08', amount: -1.5 }],
+    known: new Map([[a.id, { accountName: 'PayPal', txId: null, deleted: true }]]),
+  }));
+  assert.deepEqual([rows[0].status, rows[0].warn], ['dup', 'dup']);
+});

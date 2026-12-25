@@ -18,6 +18,13 @@ export function keepEdits(suggested: StatementRow[], current: StatementRow[], ne
   });
 }
 
+/** Edits kept from before a visit to another tab may point at a category or account deleted there. */
+export const dropMissing = (rows: StatementRow[], accountIds: Set<number>, categoryIds: Set<number>): StatementRow[] => rows.map((r) => ({
+  ...r,
+  categoryId: r.categoryId && categoryIds.has(r.categoryId) ? r.categoryId : null,
+  transferAccountId: r.transferAccountId && accountIds.has(r.transferAccountId) ? r.transferAccountId : null,
+}));
+
 /** After an account change or a removed file: transfers without a valid other side become ordinary rows again. */
 export function releaseOrphans(rows: StatementRow[]): StatementRow[] {
   const outs = rows.map((r) => r.status === 'transfer' && (!r.transferAccountId || r.transferAccountId === r.accountId)
@@ -26,7 +33,7 @@ export function releaseOrphans(rows: StatementRow[]): StatementRow[] {
   return outs.map((r) => {
     if (r.status !== 'transfer_in') return r;
     const out = byId.get(r.pairOf ?? '');
-    return out?.status === 'transfer' && out.transferAccountId === r.accountId ? r : release(r);
+    return out?.status === 'transfer' && out.transferAccountId === r.accountId ? { ...r, include: out.include } : release(r);
   });
 }
 
@@ -41,15 +48,18 @@ const isOtherSide = (r: StatementRow, row: StatementRow, target: number | null) 
   && Math.abs(r.amount + row.amount) < 0.005 && Math.abs(Date.parse(r.date) - Date.parse(row.date)) <= TWO_DAYS;
 
 /** Why saving this row may double an entry: its own warning, or a transfer whose other side already exists. */
-export const doubleRisk = (rows: StatementRow[], row: StatementRow): StatementRow['warn'] => row.warn
-  ?? (row.status === 'transfer' && !rows.some((r) => r.pairOf === row.id)
-    && rows.some((r) => (r.status === 'dup' || r.status === 'saved') && isOtherSide(r, row, row.transferAccountId)) ? 'dup' : undefined);
+export const doubleRisk = (rows: StatementRow[], row: StatementRow): StatementRow['warn'] => {
+  if (row.warn || row.status !== 'transfer') return row.warn;
+  const incoming = rows.find((r) => r.pairOf === row.id);
+  if (incoming) return incoming.warn;
+  return rows.some((r) => (r.status === 'dup' || r.status === 'saved') && isOtherSide(r, row, row.transferAccountId)) ? 'dup' : undefined;
+};
 
 /** Category select: "acc:ID" makes a transfer and hides the matching row of that account, a category id undoes it. */
 export function setRowCategory(rows: StatementRow[], row: StatementRow, value: string): StatementRow[] {
   const target = value.startsWith('acc:') ? Number(value.slice(4)) : null;
-  const twin = target === null ? undefined : rows.find((r) =>
-    (r.status === 'new' || (r.status === 'gone' && row.warn === 'gone')) && isOtherSide(r, row, target));
+  const otherSide = (status: StatementRow['status']) => rows.find((r) => r.status === status && isOtherSide(r, row, target));
+  const twin = target === null ? undefined : otherSide('new') ?? otherSide('gone');
   return rows.map((r) => {
     if (r.id === row.id) {
       return target === null

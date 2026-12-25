@@ -608,12 +608,12 @@ export const statementsService = {
     return data;
   },
 
-  async commit(rows: StatementRow[], accountMap: Record<string, string>): Promise<{ qif: string; filename: string; count: number }> {
+  async commit(rows: StatementRow[], accountMap: Record<string, string>, confirmed: boolean): Promise<{ qif: string; filename: string; count: number; needsConfirm?: number }> {
     const API_BASE = import.meta.env.VITE_API_URL || '/api';
     const response = await fetch(`${API_BASE}/statements/commit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rows, accountMap }),
+      body: JSON.stringify({ rows, accountMap, confirmed }),
       credentials: 'include',
     });
     const data = await response.json().catch(() => ({}));

@@ -1,7 +1,7 @@
 // Run: node --test src/components/import/statementRows.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { doubleRisk, keepEdits, releaseOrphans, setRowCategory, toggleRow } from './statementRows.ts';
+import { doubleRisk, dropMissing, keepEdits, releaseOrphans, setRowCategory, toggleRow } from './statementRows.ts';
 import type { StatementRow } from '../../api/services';
 
 const row = (o: Partial<StatementRow>): StatementRow => ({
@@ -76,4 +76,25 @@ test('doubleRisk: a transfer onto an entry that is already there needs consent t
     assert.equal(doubleRisk(rows, setRowCategory(rows, rows[0], '11')[0]), undefined);
   }
   assert.equal(doubleRisk([], row({ status: 'transfer', transferAccountId: 2, warn: 'gone' })), 'gone');
+});
+
+test('a deleted other side joins the transfer and passes its warning on, also after a re-parse', () => {
+  const out = row({ id: 'out', amount: -50 });
+  const gone = row({ id: 'in', accountId: 2, amount: 50, status: 'gone', warn: 'gone', include: false });
+  const rows = setRowCategory([out, gone], out, 'acc:2');
+  assert.deepEqual([rows[1].status, rows[1].include, doubleRisk(rows, rows[0])], ['transfer_in', true, 'gone']);
+
+  const fresh = [out, row({ id: 'in', accountId: 2, amount: 50 })];
+  const next = keepEdits(fresh, setRowCategory(fresh, out, 'acc:2'), [out, { ...fresh[1], status: 'dup', warn: 'dup', include: false }]);
+  assert.equal(doubleRisk(next, next[0]), 'dup');
+});
+
+test('releaseOrphans: the incoming side follows the tick of the outgoing one', () => {
+  const rows = releaseOrphans([row({ id: 'o', status: 'transfer', transferAccountId: 2, include: false }), row({ id: 'i', accountId: 2, status: 'transfer_in', pairOf: 'o' })]);
+  assert.equal(rows[1].include, false);
+});
+
+test('dropMissing clears a category or transfer account deleted meanwhile', () => {
+  const rows = dropMissing([row({ id: 'a', categoryId: 5 }), row({ id: 'b', categoryId: 6 }), row({ id: 't', status: 'transfer', transferAccountId: 9 })], new Set([1, 2]), new Set([5]));
+  assert.deepEqual(rows.map((r) => [r.categoryId, r.transferAccountId]), [[5, null], [null, null], [null, null]]);
 });

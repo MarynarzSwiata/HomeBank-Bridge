@@ -44,7 +44,7 @@ const OpenModal: React.FC<Omit<ConfirmModalProps, 'isOpen'>> = ({
       aria-describedby={`${id}-description`}
       onCancel={(e) => { if (isLoading) e.preventDefault(); }}
       onClose={() => { if (!dialogRef.current?.open) onCancel(); }}
-      className={`bg-slate-900 border-2 ${variant === 'danger' ? 'border-rose-500/50' : 'border-indigo-500/50'} mx-auto mt-24 mb-6 p-10 rounded-[3rem] shadow-2xl max-w-md w-[calc(100%-3rem)] max-h-[calc(100dvh-7.5rem)] overflow-y-auto overscroll-contain backdrop:bg-black/40 backdrop:backdrop-blur-sm animate-in slide-in-from-top-4 duration-500`}
+      className={`bg-slate-900 border-2 ${variant === 'danger' ? 'border-rose-500/50' : 'border-indigo-500/50'} mx-auto !mt-24 !mb-6 p-10 rounded-[3rem] shadow-2xl max-w-md w-[calc(100%-3rem)] max-h-[calc(100dvh-7.5rem)] overflow-y-auto overscroll-contain backdrop:bg-black/40 backdrop:backdrop-blur-sm animate-in slide-in-from-top-4 duration-500`}
     >
       <div className="space-y-8">
         <div className="flex justify-center">

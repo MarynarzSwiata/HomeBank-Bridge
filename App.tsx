@@ -213,6 +213,16 @@ const App: React.FC = () => {
     []
   );
 
+  // Toasts live in the browser's top layer; re-opening puts them above a modal dialog opened earlier.
+  // The loading screen of refreshAll() removes the container, so it is opened again afterwards
+  const toastsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = toastsRef.current;
+    if (!el?.showPopover) return;
+    if (el.matches(":popover-open")) el.hidePopover();
+    if (toasts.length) el.showPopover();
+  }, [toasts, isBootstrapping]);
+
   // Legacy form/deletion state removed (moved to View components)
 
   // --- Helpers ---
@@ -594,7 +604,7 @@ const App: React.FC = () => {
       setIsSaving(true);
       await accountsService.renameCurrency(oldCur, cleanNew);
       // Refresh data from backend to sync - this will update availableCurrencies via useMemo
-      await refreshAll();
+      await handleRefreshTransactions();
       showToast(`Successfully renamed ${oldCur} to ${cleanNew}`, "success");
     } catch (err) {
       console.error("Failed to rename currency:", err);
@@ -1823,7 +1833,7 @@ const App: React.FC = () => {
               deletePayee={handleDeletePayee}
               isSaving={payeesHook.isSaving}
               error={payeesHook.error}
-              onRefresh={refreshAll}
+              onRefresh={handleRefreshTransactions}
               isAnonymized={isAnonymized}
               onToggleAnonymize={toggleAnonymize}
               onExportLogged={handleRefreshTransactions}
@@ -2556,7 +2566,7 @@ const App: React.FC = () => {
       </main>
 
       {/* Toast Notification System */}
-      <div className="fixed bottom-28 md:bottom-10 md:right-10 left-1/2 -translate-x-1/2 md:left-auto md:translate-x-0 z-[2000] flex flex-col gap-3 px-6 md:px-0 max-w-[90vw] md:max-w-md w-full pointer-events-none">
+      <div ref={toastsRef} popover="manual" role="status" className="m-0 bg-transparent overflow-visible top-auto right-auto fixed bottom-28 md:bottom-10 md:right-10 left-1/2 -translate-x-1/2 md:left-auto md:translate-x-0 z-[2000] flex-col [&:popover-open]:flex gap-3 px-6 md:px-0 max-w-[90vw] md:max-w-md w-full pointer-events-none">
         {toasts.map((toast) => (
           <div
             key={toast.id}

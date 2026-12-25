@@ -136,3 +136,20 @@ test('transfer whose other side was saved meanwhile is rejected and changes noth
   assert.deepEqual(await db.get("SELECT transaction_id FROM statement_rows WHERE row_id = 'j2'"), link);
   assert.equal(await count('transactions WHERE account_id = 2 AND amount = 100'), 1);
 });
+
+test('deleted row that looks like another entry can be saved after the duplicate warning', async () => {
+  await commitRows({ rows: [one({ id: 'k1', payee: 'Kiosk' })] });
+  await db.run("DELETE FROM transactions WHERE payee = 'Kiosk'");
+  assert.equal((await loadContext([])).known.get('k1').deleted, true);
+  assert.equal((await commitRows({ rows: [one({ id: 'k1', payee: 'Kiosk', status: 'dup', warn: 'dup' })] })).count, 1);
+});
+
+test('one-sided transfer onto an existing entry asks first and saves nothing until confirmed', async () => {
+  await db.run("INSERT INTO transactions (account_id, date, payee, amount) VALUES (2, '2026-11-23', 'Typed by hand', 77)");
+  const rows = [one({ id: 'l1', status: 'transfer', transferAccountId: 2, amount: -77 })];
+  const n = await count('transactions');
+  const res = await commitRows({ rows });
+  assert.deepEqual([res.count, res.needsConfirm], [0, 1]);
+  assert.equal(await count('transactions'), n);
+  assert.equal((await commitRows({ rows, confirmed: true })).count, 1);
+});

@@ -94,9 +94,11 @@ export function matchStatements(statements, ctx) {
     mark(r, 'saved');
   }
   // Current account first: old fingerprints of incoming transfer sides carry the outgoing account
-  for (const r of unlinked) mark(r, take(r, r.accountId, linked) ? 'saved' : 'gone');
+  // A look-alike of a deleted transaction may be another purchase: ask instead of locking the row
+  const found = (r) => (ctx.known.get(r.id).deleted ? 'dup' : 'saved');
+  for (const r of unlinked) mark(r, take(r, r.accountId, linked) ? found(r) : 'gone');
   for (const r of unlinked.filter((x) => x.status === 'gone')) {
-    if (take(r, byName.get(ctx.known.get(r.id).accountName)?.id, linked)) { r.status = 'saved'; delete r.warn; }
+    if (take(r, byName.get(ctx.known.get(r.id).accountName)?.id, linked)) { delete r.warn; mark(r, found(r)); }
   }
   for (const r of rows.filter((x) => !ctx.known.has(x.id))) {
     if (take(r, r.accountId)) { mark(r, 'dup'); continue; }
