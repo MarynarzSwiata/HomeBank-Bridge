@@ -231,3 +231,27 @@ test('both sides of a deleted transfer pair up again, unticked', () => {
     ctx({ known: new Map([out, inn].map((r) => [r.id, { accountName: '', txId: null }])) }));
   assert.deepEqual(rows.map((r) => [r.status, r.warn, r.include]), [['transfer', 'gone', false], ['transfer_in', 'gone', false]]);
 });
+
+test('a deleted row does not claim a transaction that belongs to another exported row', () => {
+  const mon = row({ date: '2026-12-07', amount: -3.5, payee: 'Cafe' });
+  const { rows } = matchStatements([stmt('paypal:EUR', [mon])], ctx({
+    existing: [{ id: 8, account_id: 5, date: '2026-12-09', amount: -3.5 }],
+    known: new Map([[mon.id, { accountName: 'PayPal', txId: null }], ['wednesday', { accountName: 'PayPal', txId: 8 }]]),
+  }));
+  assert.equal(rows[0].status, 'gone');
+});
+
+test('old fingerprints: the current account is searched before the saved one, in any file order', () => {
+  // before HBB-1 the incoming side of a transfer was stored with the outgoing account
+  const inn = row({ date: '2026-12-08', amount: 100, payee: 'Transfer' });
+  const salary = row({ date: '2026-12-07', amount: 100, payee: 'Salary' });
+  const x = stmt('paypal:EUR', [inn]);
+  const y = stmt('revolut:Pro:EUR', [salary]);
+  for (const files of [[x, y], [y, x]]) {
+    const { rows } = matchStatements(files, ctx({
+      existing: [{ id: 1, account_id: 3, date: '2026-12-07', amount: 100 }, { id: 2, account_id: 5, date: '2026-12-08', amount: 100 }],
+      known: new Map([inn, salary].map((r) => [r.id, { accountName: 'Revolut PRO EUR', txId: null }])),
+    }));
+    assert.deepEqual(rows.map((r) => r.status), ['saved', 'saved']);
+  }
+});

@@ -36,12 +36,20 @@ export const toggleRow = (rows: StatementRow[], row: StatementRow): StatementRow
 
 const TWO_DAYS = 2 * 86400000;
 
+/** The other side of a transfer from `row` to the target account. */
+const isOtherSide = (r: StatementRow, row: StatementRow, target: number | null) => r.accountId === target && r.currency === row.currency
+  && Math.abs(r.amount + row.amount) < 0.005 && Math.abs(Date.parse(r.date) - Date.parse(row.date)) <= TWO_DAYS;
+
+/** Why saving this row may double an entry: its own warning, or a transfer whose other side already exists. */
+export const doubleRisk = (rows: StatementRow[], row: StatementRow): StatementRow['warn'] => row.warn
+  ?? (row.status === 'transfer' && !rows.some((r) => r.pairOf === row.id)
+    && rows.some((r) => (r.status === 'dup' || r.status === 'saved') && isOtherSide(r, row, row.transferAccountId)) ? 'dup' : undefined);
+
 /** Category select: "acc:ID" makes a transfer and hides the matching row of that account, a category id undoes it. */
 export function setRowCategory(rows: StatementRow[], row: StatementRow, value: string): StatementRow[] {
   const target = value.startsWith('acc:') ? Number(value.slice(4)) : null;
-  const twin = target === null ? undefined : rows.find((r) => r.accountId === target
-    && (r.status === 'new' || (r.status === 'gone' && row.warn === 'gone')) && r.currency === row.currency
-    && Math.abs(r.amount + row.amount) < 0.005 && Math.abs(Date.parse(r.date) - Date.parse(row.date)) <= TWO_DAYS);
+  const twin = target === null ? undefined : rows.find((r) =>
+    (r.status === 'new' || (r.status === 'gone' && row.warn === 'gone')) && isOtherSide(r, row, target));
   return rows.map((r) => {
     if (r.id === row.id) {
       return target === null

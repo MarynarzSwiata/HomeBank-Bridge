@@ -125,3 +125,14 @@ test('each side of a transfer is linked to its own transaction and account', asy
     JOIN transactions t ON t.id = s.transaction_id WHERE s.row_id IN ('i1','i2') ORDER BY s.row_id`);
   assert.deepEqual(rows, [{ account_name: 'Revolut PRO EUR', account_id: 3, amount: -33 }, { account_name: 'Revolut EUR', account_id: 2, amount: 33 }]);
 });
+
+test('transfer whose other side was saved meanwhile is rejected and changes nothing', async () => {
+  await commitRows({ rows: [one({ id: 'j2', accountId: 2, amount: 100, payee: 'In' })] });
+  const link = await db.get("SELECT transaction_id FROM statement_rows WHERE row_id = 'j2'");
+  await assert.rejects(commitRows({ rows: [
+    one({ id: 'j1', status: 'transfer', transferAccountId: 2, amount: -100 }),
+    one({ id: 'j2', accountId: 2, status: 'transfer_in', pairOf: 'j1', amount: 100 }),
+  ] }), (e) => e.status === 400);
+  assert.deepEqual(await db.get("SELECT transaction_id FROM statement_rows WHERE row_id = 'j2'"), link);
+  assert.equal(await count('transactions WHERE account_id = 2 AND amount = 100'), 1);
+});

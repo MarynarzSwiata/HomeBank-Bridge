@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Account, Category } from '../../types';
 import { statementsService, type StatementFile, type StatementRow, type StatementParseResult } from '../../api/services';
 import { ConfirmModal } from '../common';
-import { keepEdits, releaseOrphans, setRowCategory, toggleRow } from './statementRows';
+import { doubleRisk, keepEdits, releaseOrphans, setRowCategory, toggleRow } from './statementRows';
 
 /**
  * Weekly bank statements (Sabadell .xls, Revolut .csv, PayPal .csv) -> review -> QIF for HomeBank desktop.
@@ -51,8 +51,8 @@ const needsCategory = (r: StatementRow) => r.include && !r.categoryId && r.statu
 const locked = (r: StatementRow) => r.status === 'saved' || r.status === 'transfer_in';
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-const StatusPill = ({ r }: { r: StatementRow }) => {
-  const [label, tone] = r.warn && r.include ? ['Will be added again', 'bg-amber-500/10 text-amber-400']
+const StatusPill = ({ r, risk }: { r: StatementRow; risk: StatementRow['warn'] }) => {
+  const [label, tone] = risk && r.include ? ['Will be added again', 'bg-amber-500/10 text-amber-400']
     : needsCategory(r) ? ['Pick category', 'bg-amber-500/10 text-amber-400']
     : STATUS[r.warn ?? r.status];
   return (
@@ -152,8 +152,8 @@ export const StatementImport: React.FC<StatementImportProps> = ({ active, accoun
     : filter === 'transfers' ? ['transfer', 'transfer_in', 'exchange'].includes(r.status)
     : !r.include);
   const toExport = rows.filter((r) => r.include && r.status !== 'transfer_in');
-  const duplicates = toExport.filter((r) => r.warn === 'dup').length;
-  const exportedBefore = toExport.filter((r) => r.warn === 'gone').length;
+  const duplicates = toExport.filter((r) => doubleRisk(rows, r) === 'dup').length;
+  const exportedBefore = toExport.filter((r) => doubleRisk(rows, r) === 'gone').length;
   const missingCat = rows.filter(needsCategory).length;
   const missingAccount = rows.some((r) => r.include && !r.accountId);
 
@@ -298,7 +298,7 @@ export const StatementImport: React.FC<StatementImportProps> = ({ active, accoun
                     <td className="p-2">{categorySelect(r, field)}</td>
                     <td className="p-2"><input aria-label="Note" placeholder="Note" value={r.memo} disabled={!r.include} onChange={(e) => update(r.id, { memo: e.target.value })} className={field} /></td>
                     <td className={`p-2 pt-3 text-right tabular-nums ${r.amount > 0 ? 'text-emerald-400' : 'text-slate-100'}`}>{money(r.amount, r.currency)}</td>
-                    <td className="p-2 pt-3"><StatusPill r={r} /></td>
+                    <td className="p-2 pt-3"><StatusPill r={r} risk={doubleRisk(rows, r)} /></td>
                   </tr>
                 ))}
               </tbody>
@@ -315,7 +315,7 @@ export const StatementImport: React.FC<StatementImportProps> = ({ active, accoun
                   </label>
                   <b className={`tabular-nums whitespace-nowrap ${r.amount > 0 ? 'text-emerald-400' : 'text-slate-100'}`}>{money(r.amount, r.currency)}</b>
                 </div>
-                <StatusPill r={r} />
+                <StatusPill r={r} risk={doubleRisk(rows, r)} />
                 <div><PayeeField r={r} onChange={(payee) => update(r.id, { payee })} className={`${field} h-10`} /></div>
                 {categorySelect(r, `${field} h-10`)}
                 <input aria-label="Note" placeholder="Note" value={r.memo} disabled={!r.include} onChange={(e) => update(r.id, { memo: e.target.value })} className={`${field} h-10`} />

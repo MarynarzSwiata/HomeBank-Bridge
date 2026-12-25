@@ -78,8 +78,11 @@ export function commitRows(input) {
 async function commit({ rows, accountMap = {} }) {
   validate(rows);
   const known = await loadKnown();
-  const todo = rows.filter((r) => r.include && r.status !== 'transfer_in'
-    && (!known.has(r.id) || (!known.get(r.id).txId && r.warn === 'gone')));
+  const canSave = (r) => !known.has(r.id) || (!known.get(r.id).txId && r.warn === 'gone');
+  const todo = rows.filter((r) => r.include && r.status !== 'transfer_in' && canSave(r));
+  if (todo.some((r) => r.status === 'transfer' && rows.some((x) => x.pairOf === r.id && !canSave(x)))) {
+    throw badRequest('The other side of a transfer was saved meanwhile. Open another page and come back to refresh the review.');
+  }
   const accounts = await db.all('SELECT id, name FROM accounts');
   const accName = (id) => accounts.find((a) => a.id === id)?.name ?? '';
   const now = new Date().toISOString().slice(0, 19).replace('T', '_').replace(/:/g, '-');

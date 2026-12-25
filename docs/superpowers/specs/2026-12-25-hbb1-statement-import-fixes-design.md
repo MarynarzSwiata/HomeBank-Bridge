@@ -18,13 +18,15 @@ repairing rows saved earlier to a wrong account. Import .xhb with replace still 
   `transactions.id` is AUTOINCREMENT, so a deleted id is never reused.
 - Match order; every existing transaction is consumed at most once:
   1. fingerprint with a live linked transaction -> `saved`, consumes that transaction;
-  2. fingerprint without one -> heuristic on the saved or current account: hit -> `saved` (old rows, after .xhb replace),
+  2. fingerprint without one -> heuristic on the current, then the saved account, skipping transactions
+     linked to another fingerprint: hit -> `saved` (old rows, after .xhb replace),
      miss -> `gone`;
-  3. no fingerprint -> heuristic hit -> `dup` (possible duplicate).
+  3. no fingerprint -> heuristic hit -> `dup` (possible duplicate). Kept on purpose even when that transaction belongs to
+     another exported row: a Revolut file in another language has other fingerprints for the same lines.
 - `warn: 'dup' | 'gone'` stays on the row when the user turns it into a transfer, so the confirmation is not lost.
 - `refundOf` links charge and refund both ways. Transfers and exchanges pair within one class (both new or both gone).
 - Commit: skips fingerprints with a live transaction; a known fingerprint without one needs `warn: 'gone'`; charge and
-  refund only together (400). Commits run one after another. Fingerprint upsert refreshes the link. The incoming
+  refund only together (400); a transfer whose other side was saved meanwhile is rejected (400). Commits run one after another. Fingerprint upsert refreshes the link. The incoming
   side of a transfer is linked to its own transaction and account.
 - `DELETE /transactions/:id` removes both sides of a transfer in one statement.
 - Reset also clears the three statement tables.

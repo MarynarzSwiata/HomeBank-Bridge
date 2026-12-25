@@ -1,7 +1,7 @@
 // Run: node --test src/components/import/statementRows.test.ts
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { keepEdits, releaseOrphans, setRowCategory, toggleRow } from './statementRows.ts';
+import { doubleRisk, keepEdits, releaseOrphans, setRowCategory, toggleRow } from './statementRows.ts';
 import type { StatementRow } from '../../api/services';
 
 const row = (o: Partial<StatementRow>): StatementRow => ({
@@ -65,4 +65,15 @@ test('releaseOrphans: transfers that lost their other side or point at their own
   assert.deepEqual(rows.map((r) => r.status), ['new', 'new', 'new', 'transfer', 'transfer_in', 'new']);
   assert.equal(rows[0].transferAccountId, null);
   assert.equal(rows[2].pairOf, undefined);
+});
+
+test('doubleRisk: a transfer onto an entry that is already there needs consent too', () => {
+  const out = row({ id: 'out', amount: -50 });
+  for (const status of ['dup', 'saved'] as const) {
+    const inn = row({ id: 'in', accountId: 2, amount: 50, status, include: false });
+    const rows = setRowCategory([out, inn], out, 'acc:2');
+    assert.equal(doubleRisk(rows, rows[0]), 'dup');
+    assert.equal(doubleRisk(rows, setRowCategory(rows, rows[0], '11')[0]), undefined);
+  }
+  assert.equal(doubleRisk([], row({ status: 'transfer', transferAccountId: 2, warn: 'gone' })), 'gone');
 });

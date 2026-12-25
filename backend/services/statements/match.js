@@ -77,8 +77,9 @@ export function matchStatements(statements, ctx) {
   // Duplicates: each existing transaction is taken by one statement line at most. Exported lines take theirs first,
   // otherwise a second identical purchase would look like a duplicate.
   const pool = ctx.existing.map((e) => ({ ...e, used: false }));
-  const take = (r, accountIds) => {
-    const hit = pool.find((e) => !e.used && accountIds.includes(e.account_id)
+  const linked = new Set([...ctx.known.values()].map((k) => k.txId).filter(Boolean));
+  const take = (r, accountId, exclude = new Set()) => {
+    const hit = accountId && pool.find((e) => !e.used && e.account_id === accountId && !exclude.has(e.id)
       && Math.abs(e.amount - r.amount) < 0.005 && daysBetween(e.date, r.date) <= 3);
     if (hit) hit.used = true;
     return !!hit;
@@ -92,12 +93,13 @@ export function matchStatements(statements, ctx) {
     if (own) own.used = true;
     mark(r, 'saved');
   }
-  for (const r of unlinked) {
-    const savedTo = byName.get(ctx.known.get(r.id).accountName)?.id;
-    mark(r, take(r, [savedTo, r.accountId]) ? 'saved' : 'gone');
+  // Current account first: old fingerprints of incoming transfer sides carry the outgoing account
+  for (const r of unlinked) mark(r, take(r, r.accountId, linked) ? 'saved' : 'gone');
+  for (const r of unlinked.filter((x) => x.status === 'gone')) {
+    if (take(r, byName.get(ctx.known.get(r.id).accountName)?.id, linked)) { r.status = 'saved'; delete r.warn; }
   }
   for (const r of rows.filter((x) => !ctx.known.has(x.id))) {
-    if (r.accountId && take(r, [r.accountId])) { mark(r, 'dup'); continue; }
+    if (take(r, r.accountId)) { mark(r, 'dup'); continue; }
     const last = r.accountId && ctx.lastDateByAccount[r.accountId];
     if (last && r.date < last) { r.status = 'older'; r.include = false; }
   }
