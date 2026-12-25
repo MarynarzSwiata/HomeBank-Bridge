@@ -34,10 +34,10 @@ router.post('/parse', (req, res, next) => {
   }
 });
 
-// POST /api/statements/commit - { rows, accountMap } → saves in Bridge and returns the QIF
+// POST /api/statements/commit - { rows, accountMap, confirmed } → saves in Bridge and returns the QIF
 router.post('/commit', async (req, res, next) => {
   try {
-    res.json(await commitRows({ rows: req.body?.rows, accountMap: req.body?.accountMap || {} }));
+    res.json(await commitRows({ rows: req.body?.rows, accountMap: req.body?.accountMap || {}, confirmed: req.body?.confirmed === true }));
   } catch (err) {
     if (err.status === 400) return res.status(400).json({ error: err.message });
     next(err);

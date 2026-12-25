@@ -241,14 +241,16 @@ router.delete('/:id',
     try {
       const { id } = req.params;
 
-      const transaction = await db.get('SELECT id FROM transactions WHERE id = ?', id);
+      const transaction = await db.get('SELECT id, transfer_id FROM transactions WHERE id = ?', id);
       if (!transaction) {
         const err = new Error('Transaction not found');
         err.status = 404;
         throw err;
       }
 
-      await db.run('DELETE FROM transactions WHERE id = ?', id);
+      // Both sides of a transfer go together: one left behind would skew the other account
+      if (transaction.transfer_id) await db.run('DELETE FROM transactions WHERE transfer_id = ?', transaction.transfer_id);
+      else await db.run('DELETE FROM transactions WHERE id = ?', id);
       res.status(204).send();
     } catch (err) {
       next(err);

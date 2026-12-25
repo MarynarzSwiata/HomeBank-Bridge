@@ -9,6 +9,7 @@ process.env.DB_PATH = path.join(dir, 'test.db');
 const { default: db, closeDb } = await import('../db/index.js');
 const { default: runMigrations } = await import('../db/migrate.js');
 const { commitRows, loadContext } = await import('../services/statements/store.js');
+const { applyPlan } = await import('../services/xhbImport.js');
 
 before(async () => {
   await runMigrations();
@@ -72,7 +73,7 @@ test('context: balances on a date, last dates, known ids, aliases', async () => 
   const ctx = await loadContext([{ periodTo: '2026-11-30', periodFrom: '2026-11-01' }]);
   assert.equal(ctx.balanceAt(2, '2026-11-30'), round(100 - 10 + 126.6));
   assert.equal(ctx.lastDateByAccount[2], '2026-12-01'); // future-dated entries do not count
-  assert.ok(ctx.knownRowIds.has('a3'));
+  assert.ok(ctx.known.get('a3').txId);
   assert.equal(ctx.aliases.get('mercadona centro'), 'Mercadona');
   assert.ok(ctx.existing.some((e) => e.account_id === 2 && e.amount === -10));
 });
@@ -87,4 +88,88 @@ test('manual transfer on an incoming row moves money INTO the statement account'
 test('exchange rows do not store a payee alias', async () => {
   await commitRows({ rows: [{ id: 'e1', accountId: 3, date: '2026-11-21', amount: 50, payee: 'Revolut EUR', bankPayee: 'Wymiana na EUR', memo: '', status: 'exchange', include: true }] });
   assert.equal(await db.get("SELECT payee FROM payee_aliases WHERE raw = 'wymiana na eur'"), undefined);
+});
+
+const one = (o) => ({ accountId: 3, date: '2026-11-22', amount: -7, payee: 'Shop', bankPayee: 'Shop', memo: '', status: 'new', include: true, ...o });
+const count = async (sql, ...p) => (await db.get(`SELECT count(*) n FROM ${sql}`, ...p)).n;
+
+test('ticked possible duplicate, charge and refund are saved', async () => {
+  const res = await commitRows({ rows: [
+    one({ id: 'f1', status: 'dup', warn: 'dup' }),
+    one({ id: 'f2', status: 'pair', refundOf: 'f3', amount: -9 }), one({ id: 'f3', status: 'pair', refundOf: 'f2', amount: 9 }),
+  ] });
+  assert.equal(res.count, 3);
+  assert.equal(await count("statement_rows WHERE row_id IN ('f1','f2','f3') AND transaction_id IS NOT NULL"), 3);
+});
+
+test('charge without its refund is rejected', async () => {
+  await assert.rejects(commitRows({ rows: [one({ id: 'g1', status: 'pair', refundOf: 'g2' })] }), (e) => e.status === 400);
+});
+
+test('deleted transaction: only a row marked "gone" is saved again, once', async () => {
+  await commitRows({ rows: [one({ id: 'h1', payee: 'Again' })] });
+  await db.run("DELETE FROM transactions WHERE payee = 'Again'");
+  assert.equal((await loadContext([])).known.get('h1').txId, null);
+  assert.equal((await commitRows({ rows: [one({ id: 'h1', payee: 'Again' })] })).count, 0); // stale tab: no consent
+  const gone = [one({ id: 'h1', payee: 'Again', status: 'gone', warn: 'gone' })];
+  const res = await Promise.all([commitRows({ rows: gone }), commitRows({ rows: gone })]);
+  assert.deepEqual(res.map((r) => r.count), [1, 0]);
+  assert.equal(await count("transactions WHERE payee = 'Again'"), 1);
+});
+
+test('each side of a transfer is linked to its own transaction and account', async () => {
+  await commitRows({ rows: [
+    one({ id: 'i1', status: 'transfer', transferAccountId: 2, amount: -33 }),
+    one({ id: 'i2', accountId: 2, status: 'transfer_in', pairOf: 'i1', amount: 33 }),
+  ] });
+  const rows = await db.all(`SELECT s.account_name, t.account_id, t.amount FROM statement_rows s
+    JOIN transactions t ON t.id = s.transaction_id WHERE s.row_id IN ('i1','i2') ORDER BY s.row_id`);
+  assert.deepEqual(rows, [{ account_name: 'Revolut PRO EUR', account_id: 3, amount: -33 }, { account_name: 'Revolut EUR', account_id: 2, amount: 33 }]);
+});
+
+test('transfer whose other side was saved meanwhile is rejected and changes nothing', async () => {
+  await commitRows({ rows: [one({ id: 'j2', accountId: 2, amount: 100, payee: 'In' })] });
+  const link = await db.get("SELECT transaction_id FROM statement_rows WHERE row_id = 'j2'");
+  await assert.rejects(commitRows({ rows: [
+    one({ id: 'j1', status: 'transfer', transferAccountId: 2, amount: -100 }),
+    one({ id: 'j2', accountId: 2, status: 'transfer_in', pairOf: 'j1', amount: 100 }),
+  ] }), (e) => e.status === 400);
+  assert.deepEqual(await db.get("SELECT transaction_id FROM statement_rows WHERE row_id = 'j2'"), link);
+  assert.equal(await count('transactions WHERE account_id = 2 AND amount = 100'), 1);
+});
+
+test('deleted row that looks like another entry can be saved after the duplicate warning', async () => {
+  await commitRows({ rows: [one({ id: 'k1', payee: 'Kiosk' })] });
+  await db.run("DELETE FROM transactions WHERE payee = 'Kiosk'");
+  assert.equal((await loadContext([])).known.get('k1').deleted, true);
+  assert.equal((await commitRows({ rows: [one({ id: 'k1', payee: 'Kiosk', status: 'dup', warn: 'dup' })] })).count, 1);
+});
+
+test('one-sided transfer onto an existing entry asks first and saves nothing until confirmed', async () => {
+  await db.run("INSERT INTO transactions (account_id, date, payee, amount) VALUES (2, '2026-11-23', 'Typed by hand', 77)");
+  const rows = [one({ id: 'l1', status: 'transfer', transferAccountId: 2, amount: -77 })];
+  const n = await count('transactions');
+  const res = await commitRows({ rows });
+  assert.deepEqual([res.count, res.needsConfirm], [0, 1]);
+  assert.equal(await count('transactions'), n);
+  assert.equal((await commitRows({ rows, confirmed: true })).count, 1);
+});
+
+test('a row exported before still asks when the transfer target already has the entry', async () => {
+  await commitRows({ rows: [one({ id: 'm1', payee: 'Moved', amount: -88 })] });
+  await db.run("DELETE FROM transactions WHERE payee = 'Moved'");
+  await db.run("INSERT INTO transactions (account_id, date, payee, amount) VALUES (2, '2026-11-22', 'Typed by hand', 88)");
+  const res = await commitRows({ rows: [one({ id: 'm1', status: 'transfer', transferAccountId: 2, amount: -88, warn: 'gone' })] });
+  assert.deepEqual([res.count, res.needsConfirm], [0, 1]);
+});
+
+// keep last: it replaces all accounts and transactions
+test('.xhb import with replace: rows still in Bridge stay "saved", a row deleted by the user stays deleted', async () => {
+  await commitRows({ rows: [one({ id: 'x1', payee: 'Stays', amount: -61 }), one({ id: 'x2', payee: 'Removed', amount: -62 })] });
+  await db.run("DELETE FROM transactions WHERE payee = 'Removed'");
+  await applyPlan({ accounts: [{ key: 1, name: 'Revolut PRO EUR', currency: 'EUR', initial: 0, type: 'bank' }],
+    transactions: [{ accountKey: 1, date: '2026-11-22', payee: 'Stays', amount: -61, memo: '', status: 0, tags: '' }],
+    rates: {}, categories: [], budgets: [], payees: [], transfers: [], scheduled: [], rules: [] }, { replace: true });
+  const { known } = await loadContext([]);
+  assert.deepEqual(['x1', 'x2'].map((id) => [known.get(id).txId, known.get(id).deleted]), [[null, false], [null, true]]);
 });

@@ -193,6 +193,10 @@ const App: React.FC = () => {
     }
   }, [appSettings.privacy_mode, appSettings.date_format]);
 
+  // Reset, restore and .xhb import give accounts new ids: a statement review started before them is dropped
+  const [reviewKey, setReviewKey] = useState(0);
+  const dropStatementReview = () => setReviewKey((k) => k + 1);
+
   // Toast State
   const [toasts, setToasts] = useState<
     { id: string; message: string; type: "success" | "error" | "info" }[]
@@ -208,6 +212,16 @@ const App: React.FC = () => {
     },
     []
   );
+
+  // Toasts live in the browser's top layer; re-opening puts them above a modal dialog opened earlier.
+  // The loading screen of refreshAll() removes the container, so it is opened again afterwards
+  const toastsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = toastsRef.current;
+    if (!el?.showPopover) return;
+    if (el.matches(":popover-open")) el.hidePopover();
+    if (toasts.length) el.showPopover();
+  }, [toasts, isBootstrapping]);
 
   // Legacy form/deletion state removed (moved to View components)
 
@@ -590,7 +604,7 @@ const App: React.FC = () => {
       setIsSaving(true);
       await accountsService.renameCurrency(oldCur, cleanNew);
       // Refresh data from backend to sync - this will update availableCurrencies via useMemo
-      await refreshAll();
+      await handleRefreshTransactions();
       showToast(`Successfully renamed ${oldCur} to ${cleanNew}`, "success");
     } catch (err) {
       console.error("Failed to rename currency:", err);
@@ -619,6 +633,7 @@ const App: React.FC = () => {
     try {
       setIsSaving(true);
       await systemService.reset();
+      dropStatementReview();
       await refreshAll();
       setIsResetModalOpen(false);
       showToast("System successfully reset to factory defaults.", "success");
@@ -635,6 +650,7 @@ const App: React.FC = () => {
     try {
       setIsSaving(true);
       await systemService.restore(restoreFile);
+      dropStatementReview();
       await refreshAll();
       setIsRestoreModalOpen(false);
       setRestoreFile(null);
@@ -1684,14 +1700,17 @@ const App: React.FC = () => {
             </div>
           )}
 
-          {activeTab === "statements" && (
+          {/* Stays mounted, so an unfinished review survives a visit to another tab */}
+          <div hidden={activeTab !== "statements"}>
             <StatementImport
+              key={reviewKey}
+              active={activeTab === "statements"}
               accounts={accountsHook.accounts}
               categories={categoriesHook.categories}
               onSaved={async () => { await refreshAll().catch(() => {}); }}
               notify={(msg, type) => showToast(msg, type)}
             />
-          )}
+          </div>
 
           {activeTab === "transactions" && (
             <div className="animate-in fade-in slide-in-from-bottom-8 duration-500">
@@ -1814,7 +1833,7 @@ const App: React.FC = () => {
               deletePayee={handleDeletePayee}
               isSaving={payeesHook.isSaving}
               error={payeesHook.error}
-              onRefresh={refreshAll}
+              onRefresh={handleRefreshTransactions}
               isAnonymized={isAnonymized}
               onToggleAnonymize={toggleAnonymize}
               onExportLogged={handleRefreshTransactions}
@@ -1917,6 +1936,7 @@ const App: React.FC = () => {
 
                 <AutoBackups
                   onRestored={async () => {
+                    dropStatementReview();
                     await Promise.all([refreshAll(), refreshScheduled(), refreshRules(), refreshRates()]).catch(() => {});
                   }}
                   notify={(msg, type) => showToast(msg, type)}
@@ -1925,6 +1945,7 @@ const App: React.FC = () => {
                 <HomeBankImport
                   onBackup={handleBackup}
                   onImported={async () => {
+                    dropStatementReview();
                     await Promise.all([refreshAll(), refreshScheduled(), refreshRules(), refreshRates()]).catch(() => {});
                   }}
                   notify={(msg, type) => showToast(msg, type)}
@@ -2368,6 +2389,10 @@ const App: React.FC = () => {
                   categories will be permanently deleted from the backend
                   database.
                 </p>
+                <p className="text-slate-400 text-sm">
+                  The statement import memory is cleared too. Afterwards import
+                  the HomeBank .xhb file first, then bank statements.
+                </p>
               </div>
               <div className="flex flex-col gap-3">
                 <button
@@ -2541,7 +2566,7 @@ const App: React.FC = () => {
       </main>
 
       {/* Toast Notification System */}
-      <div className="fixed bottom-28 md:bottom-10 md:right-10 left-1/2 -translate-x-1/2 md:left-auto md:translate-x-0 z-[2000] flex flex-col gap-3 px-6 md:px-0 max-w-[90vw] md:max-w-md w-full pointer-events-none">
+      <div ref={toastsRef} popover="manual" role="status" className="m-0 bg-transparent overflow-visible top-auto right-auto fixed bottom-28 md:bottom-10 md:right-10 left-1/2 -translate-x-1/2 md:left-auto md:translate-x-0 z-[2000] flex-col [&:popover-open]:flex gap-3 px-6 md:px-0 max-w-[90vw] md:max-w-md w-full pointer-events-none">
         {toasts.map((toast) => (
           <div
             key={toast.id}

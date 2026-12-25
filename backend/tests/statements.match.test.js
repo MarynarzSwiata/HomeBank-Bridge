@@ -17,7 +17,7 @@ const stmt = (accountKey, rows, extra = {}) => ({
   periodFrom: rows[0]?.date, periodTo: rows.at(-1)?.date, closingBalance: null, ...extra,
 });
 const ctx = (o = {}) => ({
-  accounts, accountMap: {}, existing: [], lastDateByAccount: {}, knownRowIds: new Set(), aliases: new Map(),
+  accounts, accountMap: {}, existing: [], lastDateByAccount: {}, known: new Map(), aliases: new Map(),
   payees: [], history: new Map(), rules: [], exchangeCategoryId: 99, balanceAt: () => 0, ...o,
 });
 const byPayee = (rows, p) => rows.find((r) => r.payee === p);
@@ -26,6 +26,8 @@ test('guessAccountName maps statement keys to account names', () => {
   assert.equal(guessAccountName('revolut:Pro:EUR', accounts), 'Revolut PRO EUR');
   assert.equal(guessAccountName('revolut:Pro:USD', accounts), 'Revolut PRO USD');
   assert.equal(guessAccountName('revolut:Bieżące:EUR', accounts), 'Revolut EUR');
+  assert.equal(guessAccountName('revolut:Current:EUR', accounts), 'Revolut EUR');
+  assert.equal(guessAccountName('revolut:Oszczędności:EUR', accounts), null);
   assert.equal(guessAccountName('paypal:EUR', accounts), 'PayPal');
   assert.equal(guessAccountName('sabadell:ES00', accounts, 'EUR'), 'Sabadell EUR');
   assert.equal(guessAccountName('revolut:Pro:PLN', accounts), null);
@@ -46,9 +48,9 @@ test('known fingerprint → dup; heuristic match consumes one existing transacti
   const c = row({ date: '2026-11-12', amount: -9, payee: 'Known' });
   const { rows } = matchStatements([stmt('paypal:EUR', [a, b, c])], ctx({
     existing: [{ account_id: 5, date: '2026-11-12', amount: -3.5 }],
-    knownRowIds: new Set([c.id]),
+    known: new Map([[c.id, { accountName: '', txId: 1 }]]),
   }));
-  assert.deepEqual(rows.map((r) => r.status), ['dup', 'new', 'dup']);
+  assert.deepEqual(rows.map((r) => r.status), ['dup', 'new', 'saved']);
   assert.deepEqual(rows.map((r) => r.include), [false, true, false]);
 });
 
@@ -158,16 +160,16 @@ test('file summary: counts and balance check on the statement end date', () => {
 test('transfer partner already in Bridge (dup): outgoing row stays an ordinary expense', () => {
   const out = row({ date: '2026-11-30', amount: -126.6, payee: 'To EUR Personal', kind: 'transfer_hint' });
   const inn = row({ date: '2026-11-30', amount: 126.6, payee: 'To EUR Personal', kind: 'transfer_hint' });
-  const { rows } = matchStatements([stmt('revolut:Pro:EUR', [out]), stmt('revolut:Bieżące:EUR', [inn])], ctx({ knownRowIds: new Set([inn.id]) }));
+  const { rows } = matchStatements([stmt('revolut:Pro:EUR', [out]), stmt('revolut:Bieżące:EUR', [inn])], ctx({ known: new Map([[inn.id, { accountName: '', txId: 1 }]]) }));
   assert.equal(rows.find((r) => r.id === out.id).status, 'new');
-  assert.equal(rows.find((r) => r.id === inn.id).status, 'dup');
+  assert.equal(rows.find((r) => r.id === inn.id).status, 'saved');
 });
 
 test('refund pair whose purchase is already saved: the refund is a normal new row', () => {
   const buy = row({ date: '2026-11-30', amount: -15.34, payee: 'KFC', kind: 'refund_pair', pairId: 'refund-1' });
   const annul = row({ date: '2026-11-30', amount: 15.34, payee: 'KFC', kind: 'refund_pair', pairId: 'refund-1' });
-  const { rows } = matchStatements([stmt('sabadell:X', [buy, annul])], ctx({ knownRowIds: new Set([buy.id]) }));
-  assert.equal(rows.find((r) => r.id === buy.id).status, 'dup');
+  const { rows } = matchStatements([stmt('sabadell:X', [buy, annul])], ctx({ known: new Map([[buy.id, { accountName: '', txId: 1 }]]) }));
+  assert.equal(rows.find((r) => r.id === buy.id).status, 'saved');
   assert.equal(rows.find((r) => r.id === annul.id).status, 'new');
   assert.equal(rows.find((r) => r.id === annul.id).include, true);
 });
@@ -175,7 +177,119 @@ test('refund pair whose purchase is already saved: the refund is a normal new ro
 test('exchange partner already imported keeps its dup status', () => {
   const usd = row({ date: '2026-11-30', amount: -100, currency: 'USD', payee: 'Wymiana na EUR', kind: 'exchange', ts: '2026-11-30 18:21:09' });
   const eur = row({ date: '2026-11-30', amount: 92, payee: 'Wymiana na EUR', kind: 'exchange', ts: '2026-11-30 18:21:09' });
-  const { rows } = matchStatements([stmt('revolut:Pro:USD', [usd]), stmt('revolut:Pro:EUR', [eur])], ctx({ knownRowIds: new Set([usd.id]) }));
-  assert.equal(rows.find((r) => r.id === usd.id).status, 'dup');
+  const { rows } = matchStatements([stmt('revolut:Pro:USD', [usd]), stmt('revolut:Pro:EUR', [eur])], ctx({ known: new Map([[usd.id, { accountName: '', txId: 1 }]]) }));
+  assert.equal(rows.find((r) => r.id === usd.id).status, 'saved');
   assert.equal(rows.find((r) => r.id === eur.id).status, 'new');
+});
+
+test('saved row takes its own transaction, so a second identical purchase is new', () => {
+  const first = row({ date: '2026-11-12', amount: -3.5, payee: 'Cafe' });
+  const second = row({ date: '2026-11-10', amount: -3.5, payee: 'Cafe' });
+  const { rows } = matchStatements([stmt('paypal:EUR', [second, first])], ctx({
+    existing: [{ id: 7, account_id: 5, date: '2026-11-12', amount: -3.5 }],
+    known: new Map([[first.id, { accountName: 'PayPal', txId: 7 }]]),
+  }));
+  assert.deepEqual(rows.map((r) => [r.status, r.include]), [['new', true], ['saved', false]]);
+});
+
+test('exported row without its transaction is "gone": unticked, with a warning and suggestions', () => {
+  const a = row({ date: '2026-11-12', amount: -3.5, payee: 'Cafe' });
+  const { rows } = matchStatements([stmt('paypal:EUR', [a])], ctx({
+    known: new Map([[a.id, { accountName: 'PayPal', txId: null }]]), history: new Map([['cafe', 9]]),
+  }));
+  assert.deepEqual([rows[0].status, rows[0].warn, rows[0].include, rows[0].categoryId], ['gone', 'gone', false, 9]);
+});
+
+test('fingerprint without a link is matched on the account it was saved to or the current one', () => {
+  const a = row({ date: '2026-11-12', amount: -3.5, payee: 'Cafe' });
+  const known = new Map([[a.id, { accountName: 'Revolut EUR', txId: null }]]);
+  for (const account_id of [2, 5]) {
+    const { rows } = matchStatements([stmt('paypal:EUR', [a])], ctx({ known, existing: [{ id: 1, account_id, date: '2026-11-13', amount: -3.5 }] }));
+    assert.equal(rows[0].status, 'saved');
+  }
+});
+
+test('possible duplicate carries a warning and category suggestion', () => {
+  const { rows } = matchStatements([stmt('paypal:EUR', [row({ date: '2026-11-12', amount: -3.5, payee: 'Cafe' })])],
+    ctx({ existing: [{ id: 1, account_id: 5, date: '2026-11-12', amount: -3.5 }], history: new Map([['cafe', 9]]) }));
+  assert.deepEqual([rows[0].status, rows[0].warn, rows[0].categoryId], ['dup', 'dup', 9]);
+});
+
+test('charge and refund point at each other', () => {
+  const a = row({ date: '2026-11-30', amount: -15.34, payee: 'KFC', kind: 'refund_pair', pairId: 'refund-1' });
+  const b = row({ date: '2026-11-30', amount: 15.34, payee: 'KFC', kind: 'refund_pair', pairId: 'refund-1' });
+  for (const known of [new Map(), new Map([a, b].map((r) => [r.id, { accountName: '', txId: null }]))]) {
+    const { rows } = matchStatements([stmt('sabadell:X', [a, b])], ctx({ known }));
+    assert.deepEqual(rows.map((r) => r.refundOf), [b.id, a.id]);
+  }
+});
+
+test('both sides of a deleted transfer pair up again, unticked', () => {
+  const out = row({ date: '2026-11-30', amount: -126.6, payee: 'To EUR Personal', kind: 'transfer_hint' });
+  const inn = row({ date: '2026-11-30', amount: 126.6, payee: 'To EUR Personal', kind: 'transfer_hint' });
+  const { rows } = matchStatements([stmt('revolut:Pro:EUR', [out]), stmt('revolut:Bieżące:EUR', [inn])],
+    ctx({ known: new Map([out, inn].map((r) => [r.id, { accountName: '', txId: null }])) }));
+  assert.deepEqual(rows.map((r) => [r.status, r.warn, r.include]), [['transfer', 'gone', false], ['transfer_in', 'gone', false]]);
+});
+
+test('a deleted row does not claim a transaction that belongs to another exported row', () => {
+  const mon = row({ date: '2026-12-07', amount: -3.5, payee: 'Cafe' });
+  const { rows } = matchStatements([stmt('paypal:EUR', [mon])], ctx({
+    existing: [{ id: 8, account_id: 5, date: '2026-12-09', amount: -3.5 }],
+    known: new Map([[mon.id, { accountName: 'PayPal', txId: null }], ['wednesday', { accountName: 'PayPal', txId: 8 }]]),
+  }));
+  assert.equal(rows[0].status, 'gone');
+});
+
+test('old fingerprints: the current account is searched before the saved one, in any file order', () => {
+  // before HBB-1 the incoming side of a transfer was stored with the outgoing account
+  const inn = row({ date: '2026-12-08', amount: 100, payee: 'Transfer' });
+  const salary = row({ date: '2026-12-07', amount: 100, payee: 'Salary' });
+  const x = stmt('paypal:EUR', [inn]);
+  const y = stmt('revolut:Pro:EUR', [salary]);
+  for (const files of [[x, y], [y, x]]) {
+    const { rows } = matchStatements(files, ctx({
+      existing: [{ id: 1, account_id: 3, date: '2026-12-07', amount: 100 }, { id: 2, account_id: 5, date: '2026-12-08', amount: 100 }],
+      known: new Map([inn, salary].map((r) => [r.id, { accountName: 'Revolut PRO EUR', txId: null }])),
+    }));
+    assert.deepEqual(rows.map((r) => r.status), ['saved', 'saved']);
+  }
+});
+
+test('deleted transaction with a similar one nearby is a possible duplicate, not locked', () => {
+  const a = row({ date: '2026-12-07', amount: -1.5, payee: 'Cafe' });
+  const { rows } = matchStatements([stmt('paypal:EUR', [a])], ctx({
+    existing: [{ id: 8, account_id: 5, date: '2026-12-08', amount: -1.5 }],
+    known: new Map([[a.id, { accountName: 'PayPal', txId: null, deleted: true }]]),
+  }));
+  assert.deepEqual([rows[0].status, rows[0].warn], ['dup', 'dup']);
+});
+
+test('a new line takes its look-alike before a line whose transaction was deleted', () => {
+  const old = row({ date: '2026-12-07', amount: -1.5, payee: 'Cafe' });
+  const fresh = row({ date: '2026-12-08', amount: -1.5, payee: 'Cafe' });
+  const { rows } = matchStatements([stmt('paypal:EUR', [old, fresh])], ctx({
+    existing: [{ id: 8, account_id: 5, date: '2026-12-08', amount: -1.5 }],
+    known: new Map([[old.id, { accountName: 'PayPal', txId: null, deleted: true }]]),
+  }));
+  assert.deepEqual(rows.map((r) => [r.status, r.include]), [['gone', false], ['dup', false]]);
+});
+
+test('after .xhb replace a new line with the exact date takes its entry before an old line from another day', () => {
+  const old = row({ date: '2026-12-07', amount: -1.5, payee: 'Cafe' });
+  const fresh = row({ date: '2026-12-08', amount: -1.5, payee: 'Cafe' });
+  const { rows } = matchStatements([stmt('paypal:EUR', [old, fresh])], ctx({
+    existing: [{ id: 8, account_id: 5, date: '2026-12-08', amount: -1.5 }],
+    known: new Map([[old.id, { accountName: 'PayPal', txId: null, deleted: false }]]),
+  }));
+  assert.deepEqual(rows.map((r) => [r.status, r.include]), [['gone', false], ['dup', false]]);
+});
+
+test('a deleted refund is not taken as the other side of a transfer', () => {
+  const charge = row({ date: '2026-11-30', amount: -50, payee: 'Shop', kind: 'refund_pair', pairId: 'p' });
+  const refund = row({ date: '2026-11-30', amount: 50, payee: 'Shop', kind: 'refund_pair', pairId: 'p' });
+  const out = row({ date: '2026-11-30', amount: -50, payee: 'Transfer', kind: 'transfer_hint' });
+  const { rows } = matchStatements([stmt('sabadell:X', [charge, refund]), stmt('revolut:Pro:EUR', [out])],
+    ctx({ accountMap: { 'sabadell:X': 'Sabadell EUR' }, known: new Map([charge, refund, out].map((r) => [r.id, { accountName: '', txId: null, deleted: true }])) }));
+  assert.deepEqual(rows.map((r) => r.status), ['gone', 'gone', 'gone']);
 });

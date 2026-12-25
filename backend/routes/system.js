@@ -172,7 +172,8 @@ router.post('/reset', async (req, res) => {
     // 3. Accounts
     // 4. Categories (self-referencing parent_id handles via Order if needed, but DELETE ALL is fine)
     // 5. Export Logs
-    const tables = ['transactions', 'payees', 'budgets', 'scheduled', 'rules', 'accounts', 'categories', 'currency_rates', 'export_log'];
+    const tables = ['transactions', 'payees', 'budgets', 'scheduled', 'rules', 'accounts', 'categories', 'currency_rates', 'export_log',
+      'statement_rows', 'statement_accounts', 'payee_aliases'];
     for (const table of tables) {
       await db.run(`DELETE FROM ${table}`);
       try {
