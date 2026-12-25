@@ -77,7 +77,7 @@ const PayeeField = ({ r, className, onChange }: { r: StatementRow; className: st
   return (
     <>
       <input ref={ref} aria-label="Payee" value={r.payee} disabled={!r.include} onChange={(e) => onChange(e.target.value)} className={className} />
-      {r.bankPayee && (clipped || r.bankPayee !== r.payee) && <p className="mt-1 text-xs text-slate-400 break-words">Bank: {r.bankPayee}</p>}
+      {r.bankPayee && (clipped || r.bankPayee.toLowerCase() !== r.payee.toLowerCase()) && <p className="mt-1 text-xs text-slate-400 break-words">Bank: {r.bankPayee}</p>}
     </>
   );
 };
