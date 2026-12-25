@@ -9,6 +9,7 @@ process.env.DB_PATH = path.join(dir, 'test.db');
 const { default: db, closeDb } = await import('../db/index.js');
 const { default: runMigrations } = await import('../db/migrate.js');
 const { commitRows, loadContext } = await import('../services/statements/store.js');
+const { applyPlan } = await import('../services/xhbImport.js');
 
 before(async () => {
   await runMigrations();
@@ -152,4 +153,23 @@ test('one-sided transfer onto an existing entry asks first and saves nothing unt
   assert.deepEqual([res.count, res.needsConfirm], [0, 1]);
   assert.equal(await count('transactions'), n);
   assert.equal((await commitRows({ rows, confirmed: true })).count, 1);
+});
+
+test('a row exported before still asks when the transfer target already has the entry', async () => {
+  await commitRows({ rows: [one({ id: 'm1', payee: 'Moved', amount: -88 })] });
+  await db.run("DELETE FROM transactions WHERE payee = 'Moved'");
+  await db.run("INSERT INTO transactions (account_id, date, payee, amount) VALUES (2, '2026-11-22', 'Typed by hand', 88)");
+  const res = await commitRows({ rows: [one({ id: 'm1', status: 'transfer', transferAccountId: 2, amount: -88, warn: 'gone' })] });
+  assert.deepEqual([res.count, res.needsConfirm], [0, 1]);
+});
+
+// keep last: it replaces all accounts and transactions
+test('.xhb import with replace: rows still in Bridge stay "saved", a row deleted by the user stays deleted', async () => {
+  await commitRows({ rows: [one({ id: 'x1', payee: 'Stays', amount: -61 }), one({ id: 'x2', payee: 'Removed', amount: -62 })] });
+  await db.run("DELETE FROM transactions WHERE payee = 'Removed'");
+  await applyPlan({ accounts: [{ key: 1, name: 'Revolut PRO EUR', currency: 'EUR', initial: 0, type: 'bank' }],
+    transactions: [{ accountKey: 1, date: '2026-11-22', payee: 'Stays', amount: -61, memo: '', status: 0, tags: '' }],
+    rates: {}, categories: [], budgets: [], payees: [], transfers: [], scheduled: [], rules: [] }, { replace: true });
+  const { known } = await loadContext([]);
+  assert.deepEqual(['x1', 'x2'].map((id) => [known.get(id).txId, known.get(id).deleted]), [[null, false], [null, true]]);
 });

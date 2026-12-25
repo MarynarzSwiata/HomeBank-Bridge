@@ -86,7 +86,7 @@ async function commit({ rows, accountMap = {}, confirmed = false }) {
   }
   if (!confirmed) {
     let needsConfirm = 0;
-    for (const r of todo.filter((x) => x.status === 'transfer' && !x.warn && !rows.some((y) => y.pairOf === x.id))) {
+    for (const r of todo.filter((x) => x.status === 'transfer' && x.warn !== 'dup' && !rows.some((y) => y.pairOf === x.id))) {
       if (await db.get(`SELECT 1 FROM transactions WHERE account_id = ? AND ABS(amount + ?) < 0.005
         AND ABS(julianday(date) - julianday(?)) <= 2`, r.transferAccountId, r.amount, r.date)) needsConfirm++;
     }

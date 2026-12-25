@@ -332,6 +332,8 @@ export async function applyPlan(plan, { replace }) {
   await db.exec('BEGIN TRANSACTION');
   try {
     if (replace) {
+      // Transactions get new ids: statement lines still in Bridge are matched by account, amount and date from now on
+      await db.run('UPDATE statement_rows SET transaction_id = NULL WHERE transaction_id IN (SELECT id FROM transactions)');
       for (const table of DATA_TABLES) await db.run(`DELETE FROM ${table}`);
     }
 

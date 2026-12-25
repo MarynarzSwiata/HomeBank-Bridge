@@ -98,3 +98,10 @@ test('dropMissing clears a category or transfer account deleted meanwhile', () =
   const rows = dropMissing([row({ id: 'a', categoryId: 5 }), row({ id: 'b', categoryId: 6 }), row({ id: 't', status: 'transfer', transferAccountId: 9 })], new Set([1, 2]), new Set([5]));
   assert.deepEqual(rows.map((r) => [r.categoryId, r.transferAccountId]), [[5, null], [null, null], [null, null]]);
 });
+
+test('a deleted refund does not leave its charge to join a transfer, but the transfer warns', () => {
+  const out = row({ id: 'out', amount: -50 });
+  const refund = row({ id: 'in', accountId: 2, amount: 50, status: 'gone', warn: 'gone', include: false, refundOf: 'charge' });
+  const rows = setRowCategory([out, refund], out, 'acc:2');
+  assert.deepEqual([rows[1].status, rows[1].include, doubleRisk(rows, rows[0])], ['gone', false, 'gone']);
+});

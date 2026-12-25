@@ -94,17 +94,21 @@ export function matchStatements(statements, ctx) {
     mark(r, 'saved');
   }
   // Current account first: old fingerprints of incoming transfer sides carry the outgoing account
-  // A look-alike of a deleted transaction may be another purchase: ask instead of locking the row
-  const found = (r) => (ctx.known.get(r.id).deleted ? 'dup' : 'saved');
-  for (const r of unlinked) mark(r, take(r, r.accountId, linked) ? found(r) : 'gone');
-  for (const r of unlinked.filter((x) => x.status === 'gone')) {
-    if (take(r, byName.get(ctx.known.get(r.id).accountName)?.id, linked)) { delete r.warn; mark(r, found(r)); }
-  }
+  const claim = (list, found) => {
+    for (const r of list) mark(r, take(r, r.accountId, linked) ? found : 'gone');
+    for (const r of list.filter((x) => x.status === 'gone')) {
+      if (take(r, byName.get(ctx.known.get(r.id).accountName)?.id, linked)) { delete r.warn; mark(r, found); }
+    }
+  };
+  const isDeleted = (r) => ctx.known.get(r.id).deleted;
+  claim(unlinked.filter((r) => !isDeleted(r)), 'saved');
   for (const r of rows.filter((x) => !ctx.known.has(x.id))) {
     if (take(r, r.accountId)) { mark(r, 'dup'); continue; }
     const last = r.accountId && ctx.lastDateByAccount[r.accountId];
     if (last && r.date < last) { r.status = 'older'; r.include = false; }
   }
+  // Last: a look-alike of a deleted transaction may be another purchase, so it asks instead of locking the row
+  claim(unlinked.filter(isDeleted), 'dup');
   // Charge + refund inside one file cancel out, unless one side was saved earlier: then the other is a normal row.
   const fresh = (r) => !['saved', 'gone', 'dup'].includes(r.status);
   for (const { fileRows } of files) {

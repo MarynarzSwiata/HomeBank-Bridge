@@ -126,7 +126,10 @@ export const StatementImport: React.FC<StatementImportProps> = ({ active, accoun
   // Transactions may have changed while another tab was open
   const wasActive = useRef(active);
   useEffect(() => {
-    if (active && !wasActive.current && !busy) parse(files, accountMap);
+    if (active && !wasActive.current) {
+      setConfirm(null); // asked while hidden: the refreshed rows decide again
+      if (!busy) parse(files, accountMap);
+    }
     wasActive.current = active;
   }, [active]);
 
@@ -345,7 +348,7 @@ export const StatementImport: React.FC<StatementImportProps> = ({ active, accoun
       )}
 
       <ConfirmModal
-        isOpen={confirm?.kind === 'save' || confirm?.kind === 'transfers'}
+        isOpen={active && (confirm?.kind === 'save' || confirm?.kind === 'transfers')}
         title="Add possible duplicates?"
         message={confirm?.kind === 'transfers' ? <p>{plural(confirm.count, 'transfer seems', 'transfers seem')} to be entered already on the other account. If so, the entry will appear twice and the balance will be wrong.</p> : <>
           {duplicates > 0 && <p>{plural(duplicates, 'ticked row', 'ticked rows')} may already be in HomeBank. If so, the entry will appear twice and the balance will be wrong.</p>}

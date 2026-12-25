@@ -52,13 +52,15 @@ export const doubleRisk = (rows: StatementRow[], row: StatementRow): StatementRo
   if (row.warn || row.status !== 'transfer') return row.warn;
   const incoming = rows.find((r) => r.pairOf === row.id);
   if (incoming) return incoming.warn;
-  return rows.some((r) => (r.status === 'dup' || r.status === 'saved') && isOtherSide(r, row, row.transferAccountId)) ? 'dup' : undefined;
+  const others = rows.filter((r) => isOtherSide(r, row, row.transferAccountId));
+  if (others.some((r) => r.status === 'dup' || r.status === 'saved')) return 'dup';
+  return others.some((r) => r.status === 'gone') ? 'gone' : undefined;
 };
 
 /** Category select: "acc:ID" makes a transfer and hides the matching row of that account, a category id undoes it. */
 export function setRowCategory(rows: StatementRow[], row: StatementRow, value: string): StatementRow[] {
   const target = value.startsWith('acc:') ? Number(value.slice(4)) : null;
-  const otherSide = (status: StatementRow['status']) => rows.find((r) => r.status === status && isOtherSide(r, row, target));
+  const otherSide = (status: StatementRow['status']) => rows.find((r) => r.status === status && !r.refundOf && isOtherSide(r, row, target));
   const twin = target === null ? undefined : otherSide('new') ?? otherSide('gone');
   return rows.map((r) => {
     if (r.id === row.id) {
