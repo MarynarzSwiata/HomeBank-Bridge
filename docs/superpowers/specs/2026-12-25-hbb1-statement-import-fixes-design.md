@@ -21,6 +21,7 @@ repairing rows saved earlier to a wrong account. Import .xhb with replace still 
   2. fingerprint without one -> heuristic on the current, then the saved account, skipping transactions
      linked to another fingerprint: hit -> `saved` (old rows, after .xhb replace), or `dup` when the linked transaction
      was deleted (the look-alike may be another purchase; these lines are matched last), miss -> `gone`;
+     without a link (NULL) only a same-day entry is taken here, one up to 3 days away after step 3;
   3. no fingerprint -> heuristic hit -> `dup` (possible duplicate). Kept on purpose even when that transaction belongs to
      another exported row: a Revolut file in another language has other fingerprints for the same lines.
 - `warn: 'dup' | 'gone'` stays on the row when the user turns it into a transfer, so the confirmation is not lost.

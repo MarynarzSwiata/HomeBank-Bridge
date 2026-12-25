@@ -274,3 +274,22 @@ test('a new line takes its look-alike before a line whose transaction was delete
   }));
   assert.deepEqual(rows.map((r) => [r.status, r.include]), [['gone', false], ['dup', false]]);
 });
+
+test('after .xhb replace a new line with the exact date takes its entry before an old line from another day', () => {
+  const old = row({ date: '2026-12-07', amount: -1.5, payee: 'Cafe' });
+  const fresh = row({ date: '2026-12-08', amount: -1.5, payee: 'Cafe' });
+  const { rows } = matchStatements([stmt('paypal:EUR', [old, fresh])], ctx({
+    existing: [{ id: 8, account_id: 5, date: '2026-12-08', amount: -1.5 }],
+    known: new Map([[old.id, { accountName: 'PayPal', txId: null, deleted: false }]]),
+  }));
+  assert.deepEqual(rows.map((r) => [r.status, r.include]), [['gone', false], ['dup', false]]);
+});
+
+test('a deleted refund is not taken as the other side of a transfer', () => {
+  const charge = row({ date: '2026-11-30', amount: -50, payee: 'Shop', kind: 'refund_pair', pairId: 'p' });
+  const refund = row({ date: '2026-11-30', amount: 50, payee: 'Shop', kind: 'refund_pair', pairId: 'p' });
+  const out = row({ date: '2026-11-30', amount: -50, payee: 'Transfer', kind: 'transfer_hint' });
+  const { rows } = matchStatements([stmt('sabadell:X', [charge, refund]), stmt('revolut:Pro:EUR', [out])],
+    ctx({ accountMap: { 'sabadell:X': 'Sabadell EUR' }, known: new Map([charge, refund, out].map((r) => [r.id, { accountName: '', txId: null, deleted: true }])) }));
+  assert.deepEqual(rows.map((r) => r.status), ['gone', 'gone', 'gone']);
+});

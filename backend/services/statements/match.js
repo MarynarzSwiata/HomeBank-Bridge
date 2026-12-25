@@ -78,13 +78,13 @@ export function matchStatements(statements, ctx) {
   // otherwise a second identical purchase would look like a duplicate.
   const pool = ctx.existing.map((e) => ({ ...e, used: false }));
   const linked = new Set([...ctx.known.values()].map((k) => k.txId).filter(Boolean));
-  const take = (r, accountId, exclude = new Set()) => {
+  const take = (r, accountId, exclude = new Set(), days = 3) => {
     const hit = accountId && pool.find((e) => !e.used && e.account_id === accountId && !exclude.has(e.id)
-      && Math.abs(e.amount - r.amount) < 0.005 && daysBetween(e.date, r.date) <= 3);
+      && Math.abs(e.amount - r.amount) < 0.005 && daysBetween(e.date, r.date) <= days);
     if (hit) hit.used = true;
     return !!hit;
   };
-  const mark = (r, status) => { r.status = status; r.include = false; if (status !== 'saved') r.warn = status; };
+  const mark = (r, status) => { r.status = status; r.include = false; delete r.warn; if (status !== 'saved') r.warn = status; };
   const unlinked = [];
   for (const r of rows.filter((x) => ctx.known.has(x.id))) {
     const { txId } = ctx.known.get(r.id);
@@ -94,19 +94,21 @@ export function matchStatements(statements, ctx) {
     mark(r, 'saved');
   }
   // Current account first: old fingerprints of incoming transfer sides carry the outgoing account
-  const claim = (list, found) => {
-    for (const r of list) mark(r, take(r, r.accountId, linked) ? found : 'gone');
+  const claim = (list, found, days) => {
+    for (const r of list) mark(r, take(r, r.accountId, linked, days) ? found : 'gone');
     for (const r of list.filter((x) => x.status === 'gone')) {
-      if (take(r, byName.get(ctx.known.get(r.id).accountName)?.id, linked)) { delete r.warn; mark(r, found); }
+      if (take(r, byName.get(ctx.known.get(r.id).accountName)?.id, linked, days)) mark(r, found);
     }
   };
   const isDeleted = (r) => ctx.known.get(r.id).deleted;
-  claim(unlinked.filter((r) => !isDeleted(r)), 'saved');
+  const kept = unlinked.filter((r) => !isDeleted(r));
+  claim(kept, 'saved', 0); // same day only: a near date may belong to a new line
   for (const r of rows.filter((x) => !ctx.known.has(x.id))) {
     if (take(r, r.accountId)) { mark(r, 'dup'); continue; }
     const last = r.accountId && ctx.lastDateByAccount[r.accountId];
     if (last && r.date < last) { r.status = 'older'; r.include = false; }
   }
+  claim(kept.filter((r) => r.status === 'gone'), 'saved');
   // Last: a look-alike of a deleted transaction may be another purchase, so it asks instead of locking the row
   claim(unlinked.filter(isDeleted), 'dup');
   // Charge + refund inside one file cancel out, unless one side was saved earlier: then the other is a normal row.
@@ -133,8 +135,9 @@ export function matchStatements(statements, ctx) {
     }
   }
   // Same-currency transfer: written once on the outgoing side, the incoming side is created by Bridge/HomeBank.
-  for (const a of rows.filter((r) => open(r) && r.amount < 0)) {
-    const b = rows.find((x) => x.accountId && x.accountId !== a.accountId && x.currency === a.currency
+  // A charge or refund stays with its pair.
+  for (const a of rows.filter((r) => open(r) && !r.refundOf && r.amount < 0)) {
+    const b = rows.find((x) => x.accountId && !x.refundOf && x.accountId !== a.accountId && x.currency === a.currency
       && Math.abs(x.amount + a.amount) < 0.005 && daysBetween(x.date, a.date) <= 2
       && x.status === a.status && (a.kind === 'transfer_hint' || x.kind === 'transfer_hint'));
     if (!b) continue;
