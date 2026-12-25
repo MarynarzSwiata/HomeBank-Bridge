@@ -193,6 +193,10 @@ const App: React.FC = () => {
     }
   }, [appSettings.privacy_mode, appSettings.date_format]);
 
+  // Reset, restore and .xhb import give accounts new ids: a statement review started before them is dropped
+  const [reviewKey, setReviewKey] = useState(0);
+  const dropStatementReview = () => setReviewKey((k) => k + 1);
+
   // Toast State
   const [toasts, setToasts] = useState<
     { id: string; message: string; type: "success" | "error" | "info" }[]
@@ -619,6 +623,7 @@ const App: React.FC = () => {
     try {
       setIsSaving(true);
       await systemService.reset();
+      dropStatementReview();
       await refreshAll();
       setIsResetModalOpen(false);
       showToast("System successfully reset to factory defaults.", "success");
@@ -635,6 +640,7 @@ const App: React.FC = () => {
     try {
       setIsSaving(true);
       await systemService.restore(restoreFile);
+      dropStatementReview();
       await refreshAll();
       setIsRestoreModalOpen(false);
       setRestoreFile(null);
@@ -1684,14 +1690,17 @@ const App: React.FC = () => {
             </div>
           )}
 
-          {activeTab === "statements" && (
+          {/* Stays mounted, so an unfinished review survives a visit to another tab */}
+          <div hidden={activeTab !== "statements"}>
             <StatementImport
+              key={reviewKey}
+              active={activeTab === "statements"}
               accounts={accountsHook.accounts}
               categories={categoriesHook.categories}
               onSaved={async () => { await refreshAll().catch(() => {}); }}
               notify={(msg, type) => showToast(msg, type)}
             />
-          )}
+          </div>
 
           {activeTab === "transactions" && (
             <div className="animate-in fade-in slide-in-from-bottom-8 duration-500">
@@ -1917,6 +1926,7 @@ const App: React.FC = () => {
 
                 <AutoBackups
                   onRestored={async () => {
+                    dropStatementReview();
                     await Promise.all([refreshAll(), refreshScheduled(), refreshRules(), refreshRates()]).catch(() => {});
                   }}
                   notify={(msg, type) => showToast(msg, type)}
@@ -1925,6 +1935,7 @@ const App: React.FC = () => {
                 <HomeBankImport
                   onBackup={handleBackup}
                   onImported={async () => {
+                    dropStatementReview();
                     await Promise.all([refreshAll(), refreshScheduled(), refreshRules(), refreshRates()]).catch(() => {});
                   }}
                   notify={(msg, type) => showToast(msg, type)}
@@ -2367,6 +2378,10 @@ const App: React.FC = () => {
                   This action is irreversible! All transactions, accounts, and
                   categories will be permanently deleted from the backend
                   database.
+                </p>
+                <p className="text-slate-400 text-sm">
+                  The statement import memory is cleared too. Afterwards import
+                  the HomeBank .xhb file first, then bank statements.
                 </p>
               </div>
               <div className="flex flex-col gap-3">

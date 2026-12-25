@@ -1,7 +1,8 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Account, Category } from '../../types';
 import { statementsService, type StatementFile, type StatementRow, type StatementParseResult } from '../../api/services';
-import { keepEdits, setRowCategory } from './statementRows';
+import { ConfirmModal } from '../common';
+import { keepEdits, releaseOrphans, setRowCategory, toggleRow } from './statementRows';
 
 /**
  * Weekly bank statements (Sabadell .xls, Revolut .csv, PayPal .csv) -> review -> QIF for HomeBank desktop.
@@ -9,6 +10,8 @@ import { keepEdits, setRowCategory } from './statementRows';
  */
 
 interface StatementImportProps {
+  /** false while another tab is shown; the review is kept */
+  active: boolean;
   accounts: Account[];
   categories: Category[];
   onSaved: () => Promise<void>;
@@ -20,11 +23,13 @@ type Filter = 'all' | 'needcat' | 'transfers' | 'skipped';
 const STATUS: Record<StatementRow['status'], [string, string]> = {
   new: ['New', 'bg-indigo-500/10 text-indigo-400'],
   transfer: ['Transfer', 'bg-violet-500/10 text-violet-400'],
-  transfer_in: ['Other side of transfer', 'bg-slate-800 text-slate-500'],
+  transfer_in: ['Other side of transfer', 'bg-slate-800 text-slate-400'],
   exchange: ['Exchange', 'bg-violet-500/10 text-violet-400'],
-  dup: ['Already in HomeBank', 'bg-slate-800 text-slate-500'],
-  older: ['Before last entry', 'bg-slate-800 text-slate-500'],
-  pair: ['Charge + refund', 'bg-slate-800 text-slate-500'],
+  saved: ['Already saved', 'bg-slate-800 text-slate-400'],
+  gone: ['Exported before', 'bg-slate-800 text-slate-400'],
+  dup: ['Possible duplicate', 'bg-slate-800 text-slate-400'],
+  older: ['Before last entry', 'bg-slate-800 text-slate-400'],
+  pair: ['Charge + refund', 'bg-slate-800 text-slate-400'],
 };
 
 const money = (n: number, currency: string) =>
@@ -43,8 +48,41 @@ const flatCategoryOptions = (cats: Category[]) => {
 };
 
 const needsCategory = (r: StatementRow) => r.include && !r.categoryId && r.status !== 'transfer' && r.status !== 'transfer_in';
+const locked = (r: StatementRow) => r.status === 'saved' || r.status === 'transfer_in';
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-export const StatementImport: React.FC<StatementImportProps> = ({ accounts, categories, onSaved, notify }) => {
+const StatusPill = ({ r }: { r: StatementRow }) => {
+  const [label, tone] = r.warn && r.include ? ['Will be added again', 'bg-amber-500/10 text-amber-400']
+    : needsCategory(r) ? ['Pick category', 'bg-amber-500/10 text-amber-400']
+    : STATUS[r.warn ?? r.status];
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+      <span className={`px-2.5 py-1 rounded-full whitespace-nowrap ${tone}`}>{label}</span>
+      {r.warn === 'gone' && !r.include && <span className="text-slate-400">not in Bridge</span>}
+    </span>
+  );
+};
+
+/** Payee input with the bank's own text under it, when that differs or does not fit in the field. */
+const PayeeField = ({ r, className, onChange }: { r: StatementRow; className: string; onChange: (payee: string) => void }) => {
+  const ref = useRef<HTMLInputElement>(null);
+  const [clipped, setClipped] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => setClipped(el.scrollWidth > el.clientWidth));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [r.payee]);
+  return (
+    <>
+      <input ref={ref} aria-label="Payee" value={r.payee} disabled={!r.include} onChange={(e) => onChange(e.target.value)} className={className} />
+      {r.bankPayee && (clipped || r.bankPayee !== r.payee) && <p className="mt-1 text-xs text-slate-400 break-words">Bank: {r.bankPayee}</p>}
+    </>
+  );
+};
+
+export const StatementImport: React.FC<StatementImportProps> = ({ active, accounts, categories, onSaved, notify }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [accountMap, setAccountMap] = useState<Record<string, string>>({});
@@ -54,6 +92,7 @@ export const StatementImport: React.FC<StatementImportProps> = ({ accounts, cate
   const [busy, setBusy] = useState<'parse' | 'save' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [confirm, setConfirm] = useState<{ kind: 'discard' | 'save' } | { kind: 'remove'; filename: string } | null>(null);
 
   const catOptions = useMemo(() => flatCategoryOptions(categories), [categories]);
   const openAccounts = accounts.filter((a) => !a.closed);
@@ -66,8 +105,10 @@ export const StatementImport: React.FC<StatementImportProps> = ({ accounts, cate
     try {
       const res = await statementsService.parse(list, map);
       const suggested = result?.rows ?? [];
+      setFiles(list);
+      setAccountMap(map);
       setResult(res);
-      setRows((prev) => keepEdits(suggested, prev, res.rows));
+      setRows((prev) => releaseOrphans(keepEdits(suggested, prev, res.rows)));
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not read the files');
     } finally {
@@ -77,26 +118,32 @@ export const StatementImport: React.FC<StatementImportProps> = ({ accounts, cate
 
   const addFiles = (picked: FileList | null) => {
     if (!picked?.length) return;
-    const next = [...files.filter((f) => ![...picked].some((p) => p.name === f.name)), ...picked];
-    setFiles(next);
-    parse(next, accountMap);
+    parse([...files.filter((f) => ![...picked].some((p) => p.name === f.name)), ...picked], accountMap);
     if (inputRef.current) inputRef.current.value = '';
   };
+
+  // Transactions may have changed while another tab was open
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (active && !wasActive.current && !busy) parse(files, accountMap);
+    wasActive.current = active;
+  }, [active]);
 
   const reset = () => {
     setFiles([]); setAccountMap({}); setResult(null); setRows([]); setFilter('all'); setError(null);
   };
 
-  const setAccountFor = (file: StatementFile, name: string) => {
-    const map = { ...accountMap, [file.accountKey]: name };
-    setAccountMap(map);
-    parse(files, map);
+  const setAccountFor = (file: StatementFile, name: string) => parse(files, { ...accountMap, [file.accountKey]: name });
+
+  const removeFile = (filename: string) => {
+    const rest = files.filter((f) => f.name !== filename);
+    if (rest.length) parse(rest, accountMap);
+    else reset();
   };
 
   const update = (id: string, patch: Partial<StatementRow>) => setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
 
-  const toggle = (row: StatementRow) => setRows((prev) => prev.map((r) =>
-    r.id === row.id || (row.status === 'transfer' && r.pairOf === row.id) ? { ...r, include: !row.include } : r));
+  const toggle = (row: StatementRow) => setRows((prev) => toggleRow(prev, row));
 
   const setCategory = (row: StatementRow, value: string) => setRows((prev) => setRowCategory(prev, row, value));
 
@@ -105,6 +152,8 @@ export const StatementImport: React.FC<StatementImportProps> = ({ accounts, cate
     : filter === 'transfers' ? ['transfer', 'transfer_in', 'exchange'].includes(r.status)
     : !r.include);
   const toExport = rows.filter((r) => r.include && r.status !== 'transfer_in');
+  const duplicates = toExport.filter((r) => r.warn === 'dup').length;
+  const exportedBefore = toExport.filter((r) => r.warn === 'gone').length;
   const missingCat = rows.filter(needsCategory).length;
   const missingAccount = rows.some((r) => r.include && !r.accountId);
 
@@ -120,7 +169,10 @@ export const StatementImport: React.FC<StatementImportProps> = ({ accounts, cate
         a.href = url; a.download = res.filename; a.click();
         URL.revokeObjectURL(url);
       }
-      notify(res.count ? `Saved ${res.count} transactions – QIF downloaded` : 'Nothing new to save', 'success');
+      const skipped = toExport.length - res.count;
+      notify(!skipped ? `Saved ${plural(res.count, 'transaction', 'transactions')} – QIF downloaded`
+        : res.count ? `Saved ${res.count} of ${toExport.length} – ${skipped} already saved earlier. QIF downloaded`
+        : `Nothing saved – all ${toExport.length} already saved earlier`, skipped ? 'error' : 'success');
       reset();
       await onSaved();
     } catch (err) {
@@ -135,7 +187,7 @@ export const StatementImport: React.FC<StatementImportProps> = ({ accounts, cate
       aria-label="Category"
       value={r.status === 'transfer' ? `acc:${r.transferAccountId}` : r.categoryId ?? ''}
       onChange={(e) => setCategory(r, e.target.value)}
-      disabled={!r.include || r.status === 'transfer_in'}
+      disabled={!r.include || locked(r)}
       className={`${cls} ${needsCategory(r) ? 'border-amber-500 text-amber-400' : 'border-slate-800 text-slate-100'}`}
     >
       <option value="">Choose category…</option>
@@ -146,6 +198,11 @@ export const StatementImport: React.FC<StatementImportProps> = ({ accounts, cate
         {catOptions.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
       </optgroup>
     </select>
+  );
+
+  const removeButton = (filename: string, onClick: () => void) => (
+    <button type="button" aria-label={`Remove ${filename}`} title="Remove file" disabled={!!busy} onClick={onClick}
+      className="shrink-0 w-10 h-10 rounded-lg bg-slate-800 text-slate-200 disabled:opacity-40">✕</button>
   );
 
   const field = 'w-full h-9 bg-slate-950 border border-slate-800 rounded-lg px-2.5 text-sm text-slate-100 disabled:opacity-60';
@@ -182,23 +239,31 @@ export const StatementImport: React.FC<StatementImportProps> = ({ accounts, cate
 
         {busy === 'parse' && <p className="text-sm text-slate-400">Reading files…</p>}
         {error && <p role="alert" className="text-sm font-bold text-rose-400">{error}</p>}
-        {result?.errors.map((e) => <p key={e.filename} role="alert" className="text-sm text-rose-400">{e.filename}: {e.error}</p>)}
+        {result?.errors.map((e) => (
+          <div key={e.filename} className="flex items-center gap-3">
+            <p role="alert" className="flex-1 min-w-0 break-words text-sm text-rose-400">{e.filename}: {e.error}</p>
+            {removeButton(e.filename, () => removeFile(e.filename))}
+          </div>
+        ))}
 
         {result?.files.map((f) => (
-          <div key={f.filename} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2.5 border-t border-slate-800 text-sm">
-            <span className="flex-[1_1_200px] min-w-0 truncate text-slate-400">{f.filename}</span>
-            {f.accountId ? <b className="flex-[0_0_150px] text-slate-100">{f.accountName}</b> : (
-              <select aria-label={`Account for ${f.filename}`} value="" disabled={!!busy} onChange={(e) => setAccountFor(f, e.target.value)}
-                className={`${field} flex-[0_0_180px] w-auto border-amber-500`}>
-                <option value="">Choose account…</option>
-                {openAccounts.map((a) => <option key={a.id} value={a.name}>{a.name}</option>)}
+          <div key={f.filename} className="py-3 border-t border-slate-800 text-sm space-y-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <b title={f.filename} className="basis-full md:basis-0 md:flex-1 min-w-0 truncate text-slate-100">{f.filename}</b>
+              <select aria-label={`Account for ${f.filename}`} value={f.accountName ?? ''} disabled={!!busy} onChange={(e) => setAccountFor(f, e.target.value)}
+                className={`h-10 flex-1 md:flex-none md:w-60 min-w-0 bg-slate-950 border rounded-lg px-2.5 text-sm ${f.accountId ? 'border-slate-800 text-slate-100' : 'border-amber-500 text-amber-400'}`}>
+                {!f.accountId && <option value="">Choose account…</option>}
+                {accounts.filter((a) => !a.closed || a.id === f.accountId).map((a) => <option key={a.id} value={a.name}>{a.name}</option>)}
               </select>
-            )}
-            <span className="flex-[0_0_100px] text-slate-400">{f.periodFrom && day(f.periodFrom)}–{f.periodTo && day(f.periodTo)}</span>
-            <span className="flex-[0_0_90px] text-slate-300">{f.count} / {f.newCount} new</span>
-            {f.balanceDiff === null ? <span className="text-slate-500">balance not checked</span>
-              : f.balanceDiff === 0 ? <span className="text-emerald-400 whitespace-nowrap">✓ balance {money(f.closingBalance ?? 0, f.currency).replace('+', '')}</span>
-              : <span className="text-amber-400 whitespace-nowrap">balance differs by {money(f.balanceDiff, f.currency)}</span>}
+              {removeButton(f.filename, () => setConfirm({ kind: 'remove', filename: f.filename }))}
+            </div>
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-400">
+              <span>{f.periodFrom && day(f.periodFrom)}–{f.periodTo && day(f.periodTo)}</span>
+              <span>{f.newCount} of {f.count} new</span>
+              {f.balanceDiff === null ? <span>balance not checked</span>
+                : f.balanceDiff === 0 ? <span className="text-emerald-400">✓ balance {money(f.closingBalance ?? 0, f.currency).replace('+', '')}</span>
+                : <span className="text-amber-400">balance differs by {money(f.balanceDiff, f.currency)}</span>}
+            </div>
           </div>
         ))}
       </div>
@@ -212,51 +277,48 @@ export const StatementImport: React.FC<StatementImportProps> = ({ accounts, cate
             {chip('skipped', 'Skipped', rows.filter((r) => !r.include).length)}
           </div>
 
-          {/* Desktop table */}
-          <div className="hidden md:block bg-slate-900 rounded-xl border border-slate-800 px-4 py-2 overflow-x-auto">
-            <table className="w-full text-sm table-fixed min-w-[1000px]">
+          {/* Table from 1280 px, cards below */}
+          <div className="hidden xl:block bg-slate-900 rounded-xl border border-slate-800 px-4 py-2">
+            <table className="w-full text-sm table-fixed">
               <colgroup>
-                <col className="w-9" /><col className="w-14" /><col className="w-32" /><col className="w-44" />
-                <col className="w-56" /><col className="w-40" /><col className="w-28" /><col className="w-40" />
+                <col className="w-9" /><col className="w-[7.5rem]" /><col /><col /><col className="w-[6.5rem]" /><col className="w-28" /><col className="w-[10.5rem]" />
               </colgroup>
               <thead>
-                <tr className="text-left text-xs text-slate-500">
-                  <th /><th className="p-2">Date</th><th className="p-2">Account</th><th className="p-2">Payee</th>
-                  <th className="p-2">Category</th><th className="p-2">Note</th><th className="p-2 text-right">Amount</th><th className="p-2">Status</th>
+                <tr className="text-left text-xs text-slate-400">
+                  <th /><th className="p-2">Date / Account</th><th className="p-2">Payee</th><th className="p-2">Category</th>
+                  <th className="p-2">Note</th><th className="p-2 text-right">Amount</th><th className="p-2">Status</th>
                 </tr>
               </thead>
               <tbody>
                 {visible.map((r) => (
-                  <tr key={r.id} className={`border-t border-slate-800 ${r.include ? '' : 'opacity-50'}`}>
-                    <td className="p-2"><input type="checkbox" aria-label="Export this row" checked={r.include} disabled={r.status === 'transfer_in'} onChange={() => toggle(r)} className="w-4 h-4" /></td>
-                    <td className="p-2 whitespace-nowrap text-slate-200">{day(r.date)}</td>
-                    <td className="p-2 truncate text-slate-200">{accountName(r.accountId)}</td>
-                    <td className="p-2"><input aria-label="Payee" title={r.bankPayee} value={r.payee} onChange={(e) => update(r.id, { payee: e.target.value })} className={field} /></td>
+                  <tr key={r.id} className={`border-t border-slate-800 align-top ${r.include ? '' : 'bg-slate-950'}`}>
+                    <td className="p-2"><input type="checkbox" aria-label="Export this row" checked={r.include} disabled={locked(r)} onChange={() => toggle(r)} className="w-4 h-4 mt-2.5" /></td>
+                    <td className="p-2 pt-3 text-slate-200">{day(r.date)}<span className="block text-xs text-slate-400 break-words">{accountName(r.accountId)}</span></td>
+                    <td className="p-2"><PayeeField r={r} onChange={(payee) => update(r.id, { payee })} className={field} /></td>
                     <td className="p-2">{categorySelect(r, field)}</td>
-                    <td className="p-2"><input aria-label="Note" placeholder="Note" value={r.memo} onChange={(e) => update(r.id, { memo: e.target.value })} className={field} /></td>
-                    <td className={`p-2 text-right tabular-nums whitespace-nowrap ${r.amount > 0 ? 'text-emerald-400' : 'text-slate-100'}`}>{money(r.amount, r.currency)}</td>
-                    <td className="p-2"><span className={`px-2.5 py-1 rounded-full text-xs whitespace-nowrap ${needsCategory(r) ? 'bg-amber-500/10 text-amber-400' : STATUS[r.status][1]}`}>{needsCategory(r) ? 'Pick category' : STATUS[r.status][0]}</span></td>
+                    <td className="p-2"><input aria-label="Note" placeholder="Note" value={r.memo} disabled={!r.include} onChange={(e) => update(r.id, { memo: e.target.value })} className={field} /></td>
+                    <td className={`p-2 pt-3 text-right tabular-nums ${r.amount > 0 ? 'text-emerald-400' : 'text-slate-100'}`}>{money(r.amount, r.currency)}</td>
+                    <td className="p-2 pt-3"><StatusPill r={r} /></td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
 
-          {/* Mobile cards */}
-          <div className="md:hidden space-y-2.5">
+          <div className="xl:hidden space-y-2.5">
             {visible.map((r) => (
-              <div key={r.id} className={`bg-slate-900 border border-slate-800 rounded-xl p-3 space-y-2 ${r.include ? '' : 'opacity-50'}`}>
+              <div key={r.id} className={`border border-slate-800 rounded-xl p-3 space-y-2 ${r.include ? 'bg-slate-900' : 'bg-slate-950'}`}>
                 <div className="flex items-center justify-between gap-2">
                   <label className="flex items-center gap-2 text-xs text-slate-400">
-                    <input type="checkbox" checked={r.include} disabled={r.status === 'transfer_in'} onChange={() => toggle(r)} className="w-4 h-4" />
+                    <input type="checkbox" checked={r.include} disabled={locked(r)} onChange={() => toggle(r)} className="w-4 h-4" />
                     {day(r.date)} · {accountName(r.accountId)}
                   </label>
                   <b className={`tabular-nums whitespace-nowrap ${r.amount > 0 ? 'text-emerald-400' : 'text-slate-100'}`}>{money(r.amount, r.currency)}</b>
                 </div>
-                <input aria-label="Payee" value={r.payee} onChange={(e) => update(r.id, { payee: e.target.value })} className={`${field} h-10`} />
+                <StatusPill r={r} />
+                <div><PayeeField r={r} onChange={(payee) => update(r.id, { payee })} className={`${field} h-10`} /></div>
                 {categorySelect(r, `${field} h-10`)}
-                <input aria-label="Note" placeholder="Note" value={r.memo} onChange={(e) => update(r.id, { memo: e.target.value })} className={`${field} h-10`} />
-                <span className={`inline-block px-2.5 py-1 rounded-full text-xs ${needsCategory(r) ? 'bg-amber-500/10 text-amber-400' : STATUS[r.status][1]}`}>{needsCategory(r) ? 'Pick category' : STATUS[r.status][0]}</span>
+                <input aria-label="Note" placeholder="Note" value={r.memo} disabled={!r.include} onChange={(e) => update(r.id, { memo: e.target.value })} className={`${field} h-10`} />
               </div>
             ))}
           </div>
@@ -264,12 +326,14 @@ export const StatementImport: React.FC<StatementImportProps> = ({ accounts, cate
           <div className="sticky bottom-2 md:bottom-0 z-20 bg-slate-900 border border-slate-800 rounded-xl p-3 flex flex-wrap gap-3 items-center justify-between shadow-lg">
             <span className="text-sm text-slate-200">
               <b>{toExport.length} to export</b>
+              {duplicates > 0 && <span className="text-amber-400"> · {plural(duplicates, 'possible duplicate', 'possible duplicates')}</span>}
+              {exportedBefore > 0 && <span className="text-amber-400"> · {exportedBefore} exported before</span>}
               {missingCat > 0 && <span className="text-amber-400"> · {missingCat} need a category</span>}
               {missingAccount && <span className="text-amber-400"> · choose an account for every file</span>}
             </span>
             <span className="flex gap-2">
-              <button onClick={reset} disabled={!!busy} className="h-10 px-4 rounded-xl bg-slate-800 text-slate-200 text-sm font-semibold">Discard</button>
-              <button onClick={save} disabled={!!busy || missingCat > 0 || missingAccount || !toExport.length}
+              <button onClick={() => setConfirm({ kind: 'discard' })} disabled={!!busy} className="h-10 px-4 rounded-xl bg-slate-800 text-slate-200 text-sm font-semibold">Discard</button>
+              <button onClick={() => (duplicates + exportedBefore ? setConfirm({ kind: 'save' }) : save())} disabled={!!busy || missingCat > 0 || missingAccount || !toExport.length}
                 className="h-10 px-4 rounded-xl bg-indigo-600 text-white text-sm font-semibold disabled:opacity-40">
                 {busy === 'save' ? 'Saving…' : 'Save and download QIF'}
               </button>
@@ -277,6 +341,37 @@ export const StatementImport: React.FC<StatementImportProps> = ({ accounts, cate
           </div>
         </>
       )}
+
+      <ConfirmModal
+        isOpen={confirm?.kind === 'save'}
+        title="Add possible duplicates?"
+        message={<>
+          {duplicates > 0 && <p>{plural(duplicates, 'ticked row', 'ticked rows')} may already be in HomeBank. If so, the entry will appear twice and the balance will be wrong.</p>}
+          {exportedBefore > 0 && <p className={duplicates ? 'mt-3' : ''}>{plural(exportedBefore, 'ticked row was', 'ticked rows were')} exported before. Delete the old entry in HomeBank first, otherwise it will appear twice.</p>}
+        </>}
+        confirmLabel="Save anyway"
+        cancelLabel="Go back"
+        onConfirm={() => { setConfirm(null); save(); }}
+        onCancel={() => setConfirm(null)}
+      />
+      <ConfirmModal
+        isOpen={confirm?.kind === 'discard'}
+        title="Discard this review?"
+        message={`All files and your changes to ${plural(rows.length, 'row', 'rows')} will be lost. Nothing has been saved yet.`}
+        confirmLabel="Discard"
+        cancelLabel="Go back"
+        onConfirm={() => { setConfirm(null); reset(); }}
+        onCancel={() => setConfirm(null)}
+      />
+      <ConfirmModal
+        isOpen={confirm?.kind === 'remove'}
+        title="Remove this file?"
+        message={<span className="break-words">{confirm?.kind === 'remove' && confirm.filename} and your changes to its rows will be removed. Other files stay as they are.</span>}
+        confirmLabel="Remove"
+        cancelLabel="Go back"
+        onConfirm={() => { if (confirm?.kind === 'remove') removeFile(confirm.filename); setConfirm(null); }}
+        onCancel={() => setConfirm(null)}
+      />
     </div>
   );
 };

@@ -365,7 +365,13 @@ export function TransactionsView({
     if (selectedIds.size === 0) return;
     setIsBulkDeleting(true);
     let successCount = 0;
-    const ids = Array.from(selectedIds) as number[];
+    // Deleting one side of a transfer removes both, so ask for each transfer once
+    const seen = new Set<string>();
+    const ids = (Array.from(selectedIds) as number[]).filter((id) => {
+      const transfer = transactions.find((t) => t.id === id)?.transfer_id;
+      if (!transfer) return true;
+      return !seen.has(transfer) && !!seen.add(transfer);
+    });
     
     for (const id of ids) {
       const success = await onDeleteTransaction(id);
@@ -376,7 +382,7 @@ export function TransactionsView({
     setDeleteConfirm(null);
     setIsBulkDeleting(false);
     onRefresh();
-  }, [selectedIds, onDeleteTransaction, onRefresh]);
+  }, [selectedIds, transactions, onDeleteTransaction, onRefresh]);
 
   const requestBulkDelete = useCallback(() => {
     setDeleteConfirm({
@@ -490,6 +496,9 @@ export function TransactionsView({
     setDeleteConfirm(null);
   }, []);
 
+  const deletesTransfer = !!deleteConfirm && transactions.some((t) =>
+    t.transfer_id && (deleteConfirm.id === -1 ? selectedIds.has(t.id) : t.id === deleteConfirm.id));
+
   // Check if filters are active
   const hasActiveFilters = filterAccount || filterCategory || filterPayee || filterDateFrom || filterDateTo || filterType || filterStatus || filterTag;
 
@@ -512,6 +521,7 @@ export function TransactionsView({
           <>
             Are you sure you want to delete <span className="text-slate-100 font-bold">{deleteConfirm?.name}</span>? 
             This action cannot be undone.
+            {deletesTransfer && <span className="block mt-3">Both sides of a transfer will be deleted, on both accounts.</span>}
           </>
         }
         confirmLabel={deleteConfirm?.id === -1 ? `Purge ${selectedIds.size} Records` : "Delete"}

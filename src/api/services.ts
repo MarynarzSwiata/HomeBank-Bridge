@@ -579,9 +579,15 @@ export interface StatementRow {
   accountId: number | null;
   categoryId: number | null;
   transferAccountId: number | null;
-  status: 'new' | 'dup' | 'older' | 'pair' | 'transfer' | 'transfer_in' | 'exchange';
+  /** saved = exported and in Bridge (locked), gone = exported but deleted in Bridge, dup = possible duplicate */
+  status: 'new' | 'saved' | 'gone' | 'dup' | 'older' | 'pair' | 'transfer' | 'transfer_in' | 'exchange';
   include: boolean;
+  /** transfer_in: id of the outgoing row */
   pairOf?: string;
+  /** saving this row may double an entry in HomeBank; kept when the status changes to transfer */
+  warn?: 'dup' | 'gone';
+  /** charge + refund: id of the other row, both are saved or none */
+  refundOf?: string;
 }
 
 export interface StatementParseResult {

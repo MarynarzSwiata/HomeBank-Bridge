@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId, useLayoutEffect, useRef } from 'react';
 import { Button } from './Button';
 
 interface ConfirmModalProps {
@@ -13,8 +13,10 @@ interface ConfirmModalProps {
   isLoading?: boolean;
 }
 
-export const ConfirmModal: React.FC<ConfirmModalProps> = ({
-  isOpen,
+export const ConfirmModal: React.FC<ConfirmModalProps> = ({ isOpen, ...props }) => (isOpen ? <OpenModal {...props} /> : null);
+
+/** Native modal <dialog>: the browser keeps focus inside, closes on Escape and returns focus to the opener. */
+const OpenModal: React.FC<Omit<ConfirmModalProps, 'isOpen'>> = ({
   title,
   message,
   confirmLabel = 'Confirm',
@@ -24,17 +26,27 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   variant = 'danger',
   isLoading = false,
 }) => {
-  if (!isOpen) return null;
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const buttonsRef = useRef<HTMLDivElement>(null);
+  const id = useId();
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    dialog?.showModal();
+    (buttonsRef.current?.lastElementChild as HTMLElement | null)?.focus(); // the safe choice
+    return () => dialog?.close();
+  }, []);
 
   return (
-    <div 
-      className="fixed inset-0 z-[1000] flex items-start justify-center p-6 pt-24 backdrop-blur-sm bg-black/40 animate-in fade-in duration-300"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="modal-title"
-      aria-describedby="modal-description"
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={`${id}-title`}
+      aria-describedby={`${id}-description`}
+      onCancel={(e) => { if (isLoading) e.preventDefault(); }}
+      onClose={() => { if (!dialogRef.current?.open) onCancel(); }}
+      className={`bg-slate-900 border-2 ${variant === 'danger' ? 'border-rose-500/50' : 'border-indigo-500/50'} mx-auto mt-24 mb-6 p-10 rounded-[3rem] shadow-2xl max-w-md w-[calc(100%-3rem)] max-h-[calc(100dvh-7.5rem)] overflow-y-auto overscroll-contain backdrop:bg-black/40 backdrop:backdrop-blur-sm animate-in slide-in-from-top-4 duration-500`}
     >
-      <div className={`bg-slate-900 border-2 ${variant === 'danger' ? 'border-rose-500/50' : 'border-indigo-500/50'} p-10 rounded-[3rem] shadow-2xl max-w-md w-full space-y-8 animate-in slide-in-from-top-4 duration-500`}>
+      <div className="space-y-8">
         <div className="flex justify-center">
           <div className={`w-20 h-20 ${variant === 'danger' ? 'bg-rose-500/10 text-rose-500' : 'bg-indigo-500/10 text-indigo-500'} rounded-[2rem] flex items-center justify-center`}>
             {variant === 'danger' ? (
@@ -50,15 +62,15 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
         </div>
         
         <div className="text-center space-y-4">
-          <h3 id="modal-title" className="text-2xl font-black text-slate-100 uppercase tracking-tight">
+          <h3 id={`${id}-title`} className="text-2xl font-black text-slate-100 uppercase tracking-tight">
             {title}
           </h3>
-          <div id="modal-description" className="text-slate-400 text-sm font-medium leading-relaxed">
+          <div id={`${id}-description`} className="text-slate-400 text-sm font-medium leading-relaxed">
             {message}
           </div>
         </div>
 
-        <div className="flex flex-col gap-3">
+        <div ref={buttonsRef} className="flex flex-col gap-3">
           <Button
             variant={variant}
             size="lg"
@@ -79,6 +91,6 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           </Button>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 };
